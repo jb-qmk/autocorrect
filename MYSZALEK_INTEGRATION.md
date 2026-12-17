@@ -1,6 +1,6 @@
 # Myszałek integration
 
-The generated private dictionary remains in `users/jbanaszczyk/private/autocorrect/autocorrect_dictionary.h`. The latest compiler is included in `tools/`; there is no need to replace an identical local copy.
+The generated private dictionary remains in `users/jbanaszczyk/private/autocorrect_dictionary.h`. The latest compiler is included in `tools/`; there is no need to replace an identical local copy.
 
 ## `layouts/tkl_ansi/jbanaszczyk/keymap.json`
 
@@ -15,7 +15,7 @@ Move the existing Dropshift entry immediately before the new Autocorrect entry, 
 ## `users/jbanaszczyk/config.h`
 
 ```c
-#define AC_DICTIONARY_HEADER "private/autocorrect/autocorrect_dictionary.h"
+#define AC_DICTIONARY_HEADER "private/autocorrect_dictionary.h"
 ```
 
 ## `layouts/tkl_ansi/jbanaszczyk/keymap.c`

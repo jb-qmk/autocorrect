@@ -11,7 +11,7 @@ Place the module in `modules/jbanaszczyk/autocorrect` and add `jbanaszczyk/autoc
 Generate `autocorrect_dictionary.h` in an include directory belonging to the userspace. If the file is stored elsewhere, set its include name in the userspace configuration, for example:
 
 ```c
-#define AC_DICTIONARY_HEADER "private/autocorrect/autocorrect_dictionary.h"
+#define AC_DICTIONARY_HEADER "private/autocorrect_dictionary.h"
 ```
 
 A missing dictionary disables the module without preventing a public userspace build. No personal data or generated dictionary is distributed with this repository.
