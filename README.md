@@ -45,11 +45,14 @@ The [supplied Polish alphabet](tools/polish.json) covers all nine additional Pol
 ASCII letters A–Z are built in. Other alphabets can be defined without modifying the C runtime or the dictionary
 compiler.
 
-There is one configured character mapping and dictionary per firmware build. Any number of languages can contribute
-rules provided their letters have a consistent, unambiguous representation in that mapping. Combining incompatible
-mappings, such as a conventional Latin input layout and a conventional Cyrillic Ukrainian layout, is not supported.
-Languages with letters that cannot be represented by A–Z and AltGr+A–Z need a different input model. Dead keys, Compose
-sequences, IMEs and arbitrary Unicode input are not supported.
+There is one configured character mapping and dictionary per firmware build.
+
+- Any number of languages can contribute rules provided their letters have a consistent, unambiguous representation in
+  that mapping.
+- Combining incompatible mappings, such as a conventional Latin input layout and a conventional Cyrillic Ukrainian
+  layout, is not supported.
+- Languages with letters that cannot be represented by A–Z and AltGr+A–Z need a different input model.
+- Dead keys, Compose sequences, IMEs and arbitrary Unicode input are not supported.
 
 ## Dictionary capacity
 
