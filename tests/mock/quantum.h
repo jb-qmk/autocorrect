@@ -2,7 +2,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <stddef.h>
-#define ASSERT_COMMUNITY_MODULES_MIN_API_VERSION(a,b,c) _Static_assert(1, "API")
+#define ASSERT_COMMUNITY_MODULES_MIN_API_VERSION(a, b, c) _Static_assert(1, "API")
 #define KC_A 4
 #define KC_Z 29
 #define KC_1 30
@@ -30,27 +30,36 @@
 #define KC_LSFT 225
 #define KC_RALT 230
 #define KC_RGUI 231
-#define MOD_BIT(kc) (1u << ((kc)-KC_LCTL))
+#define MOD_BIT(kc) (1u << ((kc) - KC_LCTL))
 #define MOD_MASK_SHIFT 0x22
 #define ALGR(kc) ((kc) | 0x1400)
 #define S(kc) ((kc) | 0x0200)
-#define IS_QK_MODS(kc) ((kc)>=0x0100 && (kc)<=0x1fff)
-#define QK_MODS_GET_MODS(kc) (((kc)>>8)&0x1f)
-#define QK_MODS_GET_BASIC_KEYCODE(kc) ((kc)&0xff)
-#define IS_MODIFIER_KEYCODE(kc) ((kc)>=KC_LCTL && (kc)<=KC_RGUI)
+#define IS_QK_MODS(kc) ((kc) >= 0x0100 && (kc) <= 0x1fff)
+#define QK_MODS_GET_MODS(kc) (((kc) >> 8) & 0x1f)
+#define QK_MODS_GET_BASIC_KEYCODE(kc) ((kc) & 0xff)
+#define IS_MODIFIER_KEYCODE(kc) ((kc) >= KC_LCTL && (kc) <= KC_RGUI)
 #define QK_LAYER_MOD 0x5000
 #define QK_PERSISTENT_DEF_LAYER_MAX 0x52ff
-#define IS_QK_MOD_TAP(kc) ((kc)>=0x2000 && (kc)<=0x3fff)
-#define IS_QK_LAYER_TAP(kc) ((kc)>=0x4000 && (kc)<=0x4fff)
-#define QK_MOD_TAP_GET_TAP_KEYCODE(kc) ((kc)&0xff)
-#define QK_LAYER_TAP_GET_TAP_KEYCODE(kc) ((kc)&0xff)
+#define IS_QK_MOD_TAP(kc) ((kc) >= 0x2000 && (kc) <= 0x3fff)
+#define IS_QK_LAYER_TAP(kc) ((kc) >= 0x4000 && (kc) <= 0x4fff)
+#define QK_MOD_TAP_GET_TAP_KEYCODE(kc) ((kc) & 0xff)
+#define QK_LAYER_TAP_GET_TAP_KEYCODE(kc) ((kc) & 0xff)
 #define ACX_ON 0x7d00
 #define ACX_OFF 0x7d01
 #define ACX_TOG 0x7d02
 #define CAPS_WORD_ENABLE
 
-typedef struct {struct {bool pressed;} event; struct {uint8_t count;} tap;} keyrecord_t;
-typedef struct {bool caps_lock;} led_t;
+typedef struct {
+    struct {
+        bool pressed;
+    } event;
+    struct {
+        uint8_t count;
+    } tap;
+} keyrecord_t;
+typedef struct {
+    bool caps_lock;
+} led_t;
 uint8_t get_mods(void);
 uint8_t get_weak_mods(void);
 uint8_t get_oneshot_mods(void);
@@ -66,5 +75,5 @@ void tap_code(uint8_t code);
 void tap_code16(uint16_t code);
 led_t host_keyboard_led_state(void);
 bool is_caps_word_on(void);
-bool process_record_autocorrect_kb(uint16_t keycode, keyrecord_t *record);
+bool process_record_autocorrect_kb(uint16_t keycode, keyrecord_t* record);
 void suspend_wakeup_init_autocorrect_kb(void);

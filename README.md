@@ -215,7 +215,7 @@ rule could change a valid word in another language; curate your rules accordingl
 | `--espanso-output FILE`      | Optional Espanso word-replacement export.                                                                         |
 | `--host-scope all\|selected` | Export all merged rules (default), or only the QMK-selected subset.                                               |
 
-At least one output is required. QMK output obeys both the byte and rule limits. By default host exports are not
+At least one output is required. QMK output obeys both the byte and rule limits. By default, host exports are not
 constrained by the QMK byte budget, but still obey `--nwords`. With `--host-scope selected` they contain exactly the
 rules selected for QMK. Host-only generation is also supported.
 
@@ -373,7 +373,7 @@ static void digraph(uint8_t first) {
 ```
 
 Include `autocorrect.h` under `COMMUNITY_MODULE_AUTOCORRECT_ENABLE` in that file. This example preserves the existing
-digraph behaviour and only adds observation of its output.
+digraph behavior and only adds observation of its output.
 
 ### Reset transient input state
 
