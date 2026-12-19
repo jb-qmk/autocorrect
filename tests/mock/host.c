@@ -139,7 +139,7 @@ void mock_key(uint16_t code) {
     process_record_autocorrect(code, &record);
 }
 void mock_combo_letter(uint16_t code, bool shifted) {
-    ac_observe_letter(code, shifted);
+    ac_track_letter(code, shifted);
     emit(shifted ? S(code) : code);
 }
 void mock_caps_word(bool state) {

@@ -8,6 +8,7 @@ The keyboard corrects text itself, using a dictionary compiled into the firmware
 - **International alphabets:** configure the additional letters used by your language.
 - **Multilingual dictionaries:** combine corrections for languages that share a compatible character mapping.
 - **Large dictionaries:** a binary dictionary format supporting up to 256 KiB, subject to available firmware Flash.
+- Backspace: **undo of the most recent correction**, preserving the original spelling, capitalization and separator.
 - Whole-word matching, case preservation, cursor-aware word editing and persistent on/off control.
 
 For example, with the supplied Polish and English samples:
@@ -241,7 +242,7 @@ python3 ./compile_dictionary.py \
 These exports are optional; the firmware does not use them. Keep personal dictionary inputs and generated private
 headers outside the public module repository. Only the sample data is distributed here.
 
-## Behaviour
+## Behavior
 
 The runtime tracks the current word, its cursor position, and the uppercase state of each letter. Backspace and Delete
 edit the tracked word; Left and Right move within it. A match is attempted only at the end of the word on a recognized
@@ -262,6 +263,17 @@ The keyboard sees key events, not the contents of the host's document. External 
 and text inserted outside the observed QMK pipeline can make the tracked word differ from the document. The permissive
 boundary heuristic is intentional; a boundary is not proof of the actual cursor position. Custom integrations can use
 the hooks described below.
+
+### Undo a correction
+
+Press Backspace immediately after a correction triggered by Space to restore the original word, including its
+capitalization and trailing space.
+
+For example, `ąż` followed by Space becomes `aż `. Pressing Backspace restores `ąż `.
+
+Modifier and transparent layer-switch keys do not invalidate undo. Any other keypress cancels it.
+Corrections triggered by Enter, Tab or other separators are not undoable, as the host application may perform
+additional editing operations in response to these keys.
 
 ## Controls and API
 
@@ -284,16 +296,16 @@ bool ac_is_enabled(void);
 void ac_reset(void);
 ```
 
-`ac_reset()` invalidates the tracked word without changing the enabled state. Call it when another feature changes host
-text or the input context in a way the module cannot observe. The module also invalidates the word on its suspend-wakeup
-hook.
+`ac_reset()` invalidates the tracked word and any pending undo without changing the enabled state. Call it when another
+feature changes host text or the input context in a way the module cannot observe. The module also invalidates the word
+on its suspend-wakeup hook.
 
 ### Optional integration hooks
 
 Most keymaps do not need either hook.
 
 ```c
-void ac_observe_letter(uint16_t keycode, bool shifted);
+void ac_track_letter(uint16_t keycode, bool shifted);
 bool ac_is_transparent_keycode(uint16_t keycode);
 ```
 

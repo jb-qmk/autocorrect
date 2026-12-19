@@ -21,7 +21,10 @@ bool ac_dictionary_match(const uint8_t* dictionary, size_t dictionary_size, cons
             if (!remaining) {
                 if (backspaces > word_length)
                     return false;
-                *match = (ac_match_t){.backspaces = backspaces, .suffix_length = suffix_length, .suffix = dictionary + offset};
+                *match = (ac_match_t){
+                    .backspaces = backspaces,
+                    .suffix_length = suffix_length,
+                    .suffix = dictionary + offset};
                 return true;
             }
             offset += suffix_length;

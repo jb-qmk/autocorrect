@@ -58,15 +58,27 @@ typedef struct {
     uint8_t prefix_length;
 } word_correction_t;
 
+typedef struct {
+    word_t original;
+    uint8_t prefix_length;
+    uint8_t suffix_length;
+    uint8_t separator;
+    bool undoable;
+} correction_undo_t;
+
 static word_t word = {.valid = true};
-static bool enabled = true;
+static correction_undo_t last_correction;
+static bool module_enabled = true;
 
 static key_input_t decode_keycode(uint16_t keycode, uint8_t mods) {
     if (IS_QK_MODS(keycode)) {
         mods |= extract_mod_bits(keycode);
         keycode = QK_MODS_GET_BASIC_KEYCODE(keycode);
     }
-    return (key_input_t){.keycode = keycode, .mods = mods};
+    return (key_input_t){
+        .keycode = keycode,
+        .mods = mods,
+    };
 }
 
 static letter_t letter_from_key(key_input_t key) {
@@ -76,7 +88,10 @@ static letter_t letter_from_key(key_input_t key) {
         return (letter_t){0};
     const bool altgr = (key.mods & MOD_BIT(KC_RALT)) != 0;
     const uint8_t first = altgr ? AC_ALTGR_FIRST : AC_BASIC_FIRST;
-    return (letter_t){.symbol = first + key.keycode - KC_A, .uppercase = (key.mods & MOD_MASK_SHIFT) != 0};
+    return (letter_t){
+        .symbol = first + key.keycode - KC_A,
+        .uppercase = (key.mods & MOD_MASK_SHIFT) != 0,
+    };
 }
 
 static uint16_t letter_to_keycode(letter_t letter) {
@@ -96,7 +111,7 @@ static void word_invalidate(word_t* value) {
     *value = (word_t){0};
 }
 
-static void word_insert(word_t* value, letter_t letter) {
+static void word_key_insert(word_t* value, letter_t letter) {
     if (!value->valid)
         return;
     if (value->length == AC_WORD_MAX_LENGTH) {
@@ -108,7 +123,7 @@ static void word_insert(word_t* value, letter_t letter) {
     ++value->length;
 }
 
-static void word_backspace(word_t* value) {
+static void word_key_backspace(word_t* value) {
     if (!value->valid || !value->cursor) {
         word_clear(value);
         return;
@@ -118,7 +133,7 @@ static void word_backspace(word_t* value) {
     --value->length;
 }
 
-static void word_delete(word_t* value) {
+static void word_key_delete(word_t* value) {
     if (!value->valid || value->cursor == value->length) {
         word_clear(value);
         return;
@@ -127,7 +142,7 @@ static void word_delete(word_t* value) {
     --value->length;
 }
 
-static void word_move_left(word_t* value) {
+static void word_key_move_left(word_t* value) {
     if (!value->valid || !value->cursor) {
         word_clear(value);
         return;
@@ -135,7 +150,7 @@ static void word_move_left(word_t* value) {
     --value->cursor;
 }
 
-static void word_move_right(word_t* value) {
+static void word_key_move_right(word_t* value) {
     if (!value->valid || value->cursor == value->length) {
         word_clear(value);
         return;
@@ -164,11 +179,20 @@ static bool word_match(const word_t* value, word_correction_t* correction) {
     ac_match_t match;
     if (!ac_dictionary_match(ac_dictionary, sizeof(ac_dictionary), symbols, value->length, &match))
         return false;
-    *correction = (word_correction_t){.match = match, .letter_case = letter_case, .prefix_length = value->length - match.backspaces};
+    *correction = (word_correction_t){
+        .match = match,
+        .letter_case = letter_case,
+        .prefix_length = value->length - match.backspaces,
+    };
     return true;
 }
 
+static void undo_invalidate(void) {
+    last_correction.original.valid = false;
+}
+
 void ac_reset(void) {
+    undo_invalidate();
     word_invalidate(&word);
 }
 
@@ -188,16 +212,17 @@ static uint8_t effective_mods(void) {
     return mods;
 }
 
-void ac_observe_letter(uint16_t keycode, bool shifted) {
-    if (!enabled)
+void ac_track_letter(uint16_t keycode, bool shifted) {
+    if (!module_enabled)
         return;
+    undo_invalidate();
     if (caps_active()) {
         ac_reset();
         return;
     }
     const letter_t letter = letter_from_key(decode_keycode(keycode, shifted ? MOD_BIT(KC_LSFT) : 0));
     if (letter.symbol)
-        word_insert(&word, letter);
+        word_key_insert(&word, letter);
     else
         ac_reset();
 }
@@ -229,6 +254,30 @@ static bool is_separator(key_input_t key) {
     }
 }
 
+static bool is_undoable_separator(key_input_t key) {
+    return key.keycode == KC_SPC && !key.mods;
+}
+
+static void undo_save(const word_t* original, const word_correction_t* correction, key_input_t key) {
+    last_correction = (correction_undo_t){
+        .original = *original,
+        .prefix_length = correction->prefix_length,
+        .suffix_length = correction->match.suffix_length,
+        .separator = key.keycode,
+        .undoable = is_undoable_separator(key)};
+}
+
+static void undo_apply(void) {
+    tap_code(KC_BSPC);
+    for (uint8_t i = 0; i < last_correction.suffix_length; ++i)
+        tap_code(KC_BSPC);
+    for (uint8_t i = last_correction.prefix_length; i < last_correction.original.length; ++i)
+        tap_code16(letter_to_keycode(last_correction.original.letters[i]));
+    tap_code(last_correction.separator);
+    undo_invalidate();
+    word_clear(&word);
+}
+
 static void apply_match(const word_correction_t* correction) {
     const uint8_t mods = get_mods();
     const uint8_t weak = get_weak_mods();
@@ -242,7 +291,9 @@ static void apply_match(const word_correction_t* correction) {
     for (uint8_t i = 0; i < correction->match.backspaces; ++i)
         tap_code(KC_BSPC);
     for (uint8_t i = 0; i < correction->match.suffix_length; ++i) {
-        const letter_t letter = {.symbol = correction->match.suffix[i], .uppercase = correction->letter_case == WORD_UPPERCASE || (correction->letter_case == WORD_TITLE_CASE && correction->prefix_length + i == 0)};
+        const letter_t letter = {
+            .symbol = correction->match.suffix[i],
+            .uppercase = correction->letter_case == WORD_UPPERCASE || (correction->letter_case == WORD_TITLE_CASE && correction->prefix_length + i == 0)};
         tap_code16(letter_to_keycode(letter));
     }
     set_mods(mods);
@@ -253,95 +304,105 @@ static void apply_match(const word_correction_t* correction) {
     send_keyboard_report();
 }
 
-static void process_keypress(uint16_t keycode, keyrecord_t* record) {
+static bool process_keypress(uint16_t keycode, keyrecord_t* record) {
     (void)record;
     if (IS_MODIFIER_KEYCODE(keycode) || ac_is_transparent_keycode(keycode) || (keycode >= QK_LAYER_MOD && keycode <= QK_PERSISTENT_DEF_LAYER_MAX))
-        return;
+        return true;
 #ifndef NO_ACTION_TAPPING
     if (IS_QK_MOD_TAP(keycode) || IS_QK_LAYER_TAP(keycode)) {
         if (!record->tap.count)
-            return;
+            return true;
         keycode = IS_QK_MOD_TAP(keycode) ? QK_MOD_TAP_GET_TAP_KEYCODE(keycode) : QK_LAYER_TAP_GET_TAP_KEYCODE(keycode);
     }
 #endif
     const key_input_t key = decode_keycode(keycode, effective_mods());
-    if (caps_active()) {
+    const bool caps = caps_active();
+    if (!caps && last_correction.original.valid && key.keycode == KC_BSPC && !key.mods && last_correction.undoable) {
+        undo_apply();
+        return false;
+    }
+    undo_invalidate();
+    if (caps) {
         if (is_separator(key))
             word_clear(&word);
         else
             ac_reset();
-        return;
+        return true;
     }
     const letter_t letter = letter_from_key(key);
     if (letter.symbol) {
-        word_insert(&word, letter);
-        return;
+        word_key_insert(&word, letter);
+        return true;
     }
     if (is_separator(key)) {
         word_correction_t correction;
-        if (word_match(&word, &correction))
+        if (word_match(&word, &correction)) {
+            undo_save(&word, &correction, key);
             apply_match(&correction);
+        }
         word_clear(&word);
-        return;
+        return true;
     }
     if (!key.mods) {
         switch (key.keycode) {
             case KC_BSPC:
-                word_backspace(&word);
-                return;
+                word_key_backspace(&word);
+                return true;
             case KC_DEL:
-                word_delete(&word);
-                return;
+                word_key_delete(&word);
+                return true;
             case KC_LEFT:
-                word_move_left(&word);
-                return;
+                word_key_move_left(&word);
+                return true;
             case KC_RGHT:
-                word_move_right(&word);
-                return;
+                word_key_move_right(&word);
+                return true;
             default:
                 break;
         }
     }
     word_clear(&word);
+    return true;
 }
 
 //-----------------------
 
-static void save_enabled(void) {
-    const uint8_t stored = enabled;
+static void persist_module_state(void) {
+    const uint8_t stored = module_enabled;
     eeconfig_update_autocorrect_datablock(&stored, 0, sizeof(stored));
 }
 
 void eeconfig_init_autocorrect_datablock(void) {
-    enabled = true;
+    module_enabled = true;
+    undo_invalidate();
     word_clear(&word);
-    save_enabled();
+    persist_module_state();
 }
 
 void keyboard_post_init_autocorrect(void) {
     uint8_t stored;
     eeconfig_read_autocorrect_datablock(&stored, 0, sizeof(stored));
-    enabled = stored != 0;
+    module_enabled = stored != 0;
     keyboard_post_init_autocorrect_kb();
 }
 void ac_on(void) {
-    if (!enabled) {
+    if (!module_enabled) {
         word_clear(&word);
-        enabled = true;
-        save_enabled();
+        module_enabled = true;
+        persist_module_state();
     }
 }
 
 void ac_off(void) {
-    if (enabled) {
-        enabled = false;
+    if (module_enabled) {
+        module_enabled = false;
         ac_reset();
-        save_enabled();
+        persist_module_state();
     }
 }
 
 bool ac_is_enabled(void) {
-    return enabled;
+    return module_enabled;
 }
 
 void ac_toggle(void) {
@@ -381,8 +442,8 @@ bool process_record_autocorrect(uint16_t keycode, keyrecord_t* record) {
         default:
             break;
     }
-    if (enabled && record->event.pressed)
-        process_keypress(keycode, record);
+    if (module_enabled && record->event.pressed)
+        return process_keypress(keycode, record);
     return true;
 }
 
