@@ -3,7 +3,7 @@
 import argparse
 import json
 from pathlib import Path
-from itertools import zip_longest
+from itertools import islice
 
 MAX_OFFSET = 1 << 18
 TERMINAL = 0x80
@@ -38,37 +38,39 @@ class Alphabet:
         return ''.join(chars[symbol] for symbol in word)
 
 
-def read_seeds(path):
+def read_rules(path):
+    """Yields (typo, correction, kind of mistake). A line without a kind gets 'manual'."""
     for number, line in enumerate(Path(path).read_text(encoding='utf-8-sig').splitlines(), 1):
         parts = line.partition('#')[0].split()
         if not parts:
             continue
-        if len(parts) != 2:
-            raise ValueError(f'{path}:{number}: expected typo and correction')
+        if len(parts) == 2:
+            parts.append('manual')
+        if len(parts) != 3:
+            raise ValueError(f'{path}:{number}: expected typo, correction and kind of mistake')
         yield tuple(parts)
 
 
-def read_ahk(path):
-    for number, line in enumerate(Path(path).read_text(encoding='utf-8-sig').splitlines(), 1):
-        if not line.strip():
-            continue
-        if not line.startswith('::') or '::' not in line[2:]:
-            raise ValueError(f'{path}:{number}: expected ::typo::correction')
-        yield tuple(line[2:].split('::', 1))
+def ranked_source(text):
+    """FILE or FILE:SHARE -> (path, share)"""
+    path, colon, share = text.rpartition(':')
+    if colon and share.isdigit() and int(share) > 0:
+        return Path(path), int(share)
+    return Path(text), 1
 
 
-def interleave(rows, pl_count):
-    if pl_count is None:
-        yield from rows
-        return
-    if not 0 <= pl_count <= len(rows):
-        raise ValueError('Invalid Polish rule count')
-    pl, en = rows[:pl_count], rows[pl_count:]
-    for group, english in zip_longest((pl[i:i + 4] for i in range(0, len(pl), 4)), en):
-        if group:
-            yield from group
-        if english is not None:
-            yield english
+def interleave(sources):
+    """Takes `share` rows from each (rows, share) source in turn. A source that runs out leaves the rest to the others.
+    """
+    sources = [(iter(rows), share) for rows, share in sources]
+    while sources:
+        remaining = []
+        for rows, share in sources:
+            chunk = list(islice(rows, share))
+            yield from chunk
+            if len(chunk) == share:
+                remaining.append((rows, share))
+        sources = remaining
 
 
 def replacement(typo, correction):
@@ -181,40 +183,24 @@ def encode_rules(alphabet, manual_rows, ranked_rows, max_length):
     return list(manual.items()), list(ranked.items()), skipped
 
 
-def merge_host_rules(manual_rows, ranked_rows):
-    manual, ranked = {}, {}
-
-    def add(rows, target, overrides):
-        for typo, correction in rows:
-            if not all(word.isalpha() and word == word.lower() for word in (typo, correction)) or typo == correction:
-                raise ValueError(f'Invalid host rule: {typo!r} -> {correction!r}')
-            if typo in overrides:
-                continue
-            if typo in target and target[typo] != correction:
-                raise ValueError(f'Conflicting host rule: {typo!r}')
-            target.setdefault(typo, correction)
-
-    add(manual_rows, manual, {})
-    add(ranked_rows, ranked, manual)
-    return list(manual.items()) + list(ranked.items())
+def left_out(rows, corrected):
+    """The rules of one ranked file for typos nothing corrects yet. Adds their typos to `corrected`."""
+    rules = {}
+    for typo, correction in rows:
+        if not all(word.isalpha() and word == word.lower() for word in (typo, correction)) or typo == correction:
+            raise ValueError(f'Invalid rule: {typo!r} -> {correction!r}')
+        if typo in corrected:
+            continue
+        if rules.setdefault(typo, correction) != correction:
+            raise ValueError(f'Conflicting rule: {typo!r}')
+    corrected.update(rules)
+    return list(rules.items())
 
 
 def write_ahk(path, rules):
     with Path(path).open('w', encoding='utf-8-sig', newline='\n') as out:
         for typo, correction in rules:
             out.write(f'::{typo}::{correction}\n')
-
-
-def write_espanso(path, rules):
-    with Path(path).open('w', encoding='utf-8', newline='\n') as out:
-        if not rules:
-            out.write('matches: []\n')
-            return
-        out.write('matches:\n')
-        for typo, correction in rules:
-            out.write(f'  - trigger: {json.dumps(typo, ensure_ascii=False)}\n')
-            out.write(f'    replace: {json.dumps(correction, ensure_ascii=False)}\n')
-            out.write('    word: true\n    propagate_case: true\n')
 
 
 def write_header(path, blob, max_length):
@@ -227,90 +213,73 @@ def write_header(path, blob, max_length):
         out.write('};\n')
 
 
-def print_ranked_tail(rules, positions, pl_count):
-    tails = {}
-    for row in rules:
-        index = positions[row]
-        if pl_count is None:
-            lang, rank = 'Ranked', index + 1
-        elif index < pl_count:
-            lang, rank = 'PL', index + 1
+def print_ranked_tail(selected, origin, sources):
+    last = {}
+    for row in selected:
+        source, rank = origin[row]
+        if source not in last or rank > last[source][0]:
+            last[source] = (rank, row)
+    for source, (path, _, _) in enumerate(sources):
+        if source in last:
+            rank, (typo, correction) = last[source]
+            print(f'  {path.name} ranked #{rank}: {typo} -> {correction}')
         else:
-            lang, rank = 'EN', index - pl_count + 1
-        if lang not in tails or rank > tails[lang][0]:
-            tails[lang] = (rank, row)
-    for lang in ('Ranked',) if pl_count is None else ('PL', 'EN'):
-        if lang in tails:
-            rank, (typo, correction) = tails[lang]
-            print(f'  {lang} ranked #{rank}: {typo} -> {correction}')
-        else:
-            print(f'  {lang}: no ranked rules selected')
+            print(f'  {path.name}: no ranked rules selected')
 
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--layout', required=True)
-    parser.add_argument('--manual', action='append', default=[])
-    source = parser.add_mutually_exclusive_group()
-    source.add_argument('--ranked')
-    source.add_argument('--ranked-ahk')
-    parser.add_argument('--pl-count', type=int)
+    parser.add_argument('--manual', action='append', default=[], metavar='FILE')
+    parser.add_argument('--ranked', action='append', default=[], type=ranked_source, metavar='FILE[:SHARE]',
+                        help='Rules to choose from, best first. With several files, SHARE rules are taken from each '
+                             'in turn (default 1)')
     parser.add_argument('--budget', type=int, default=160 * 1024)
     parser.add_argument('--max-length', type=int, default=16)
     parser.add_argument('--nwords', type=int, help='Maximum total number of rules, including manual rules')
-    parser.add_argument('--output')
-    parser.add_argument('--binary')
-    parser.add_argument('--ahk-output', type=Path)
-    parser.add_argument('--espanso-output', type=Path)
-    parser.add_argument('--host-scope', choices=('all', 'selected'), default='all')
+    parser.add_argument('--output', type=Path, help='QMK dictionary header')
+    parser.add_argument('--ahk-dir', type=Path,
+                        help='Folder for the ranked rules left out of the dictionary, one AutoHotkey file per ranked '
+                             'file')
     args = parser.parse_args()
-    if not (args.output or args.binary or args.ahk_output or args.espanso_output):
+    if not (args.output or args.ahk_dir):
         parser.error('At least one output is required')
     if args.nwords is not None and args.nwords < 0:
         parser.error('Invalid rule count limit')
     if not 1 <= args.budget <= MAX_OFFSET or not 1 <= args.max_length <= 255:
         parser.error('Invalid budget or maximum word length')
-    manual_rows = [r for p in args.manual for r in read_seeds(p)]
-    ranked_rows = list(read_seeds(args.ranked)) if args.ranked else (
-        list(read_ahk(args.ranked_ahk)) if args.ranked_ahk else []
-    )
-    ranked_entries = list(interleave(list(enumerate(ranked_rows)), args.pl_count))
-    ranked_rows = [row for _, row in ranked_entries]
-    ranked_positions = {}
-    for index, row in ranked_entries:
-        ranked_positions.setdefault(row, index)
-    qmk_ranked = None
-    manual_count = len({t for t, _ in manual_rows})
+    manual_rows = [(typo, correction) for path in args.manual for typo, correction, _ in read_rules(path)]
+    sources = [(path, share, [(typo, correction) for typo, correction, _ in read_rules(path)])
+               for path, share in args.ranked]
+    manual_count = len({typo for typo, _ in manual_rows})
     if args.nwords is not None and args.nwords < manual_count:
         parser.error(f'Rule count limit is smaller than the manual rule count ({manual_count})')
-    if args.output or args.binary or args.host_scope == 'selected':
-        alphabet = Alphabet(args.layout)
-        manual, ranked, skipped = encode_rules(alphabet, manual_rows, ranked_rows, args.max_length)
-        if args.nwords is not None:
-            ranked = ranked[:args.nwords - len(manual)]
-        rules, blob = fit(manual, ranked, args.budget)
-        if args.output:
-            write_header(args.output, blob, args.max_length)
-        if args.binary:
-            Path(args.binary).write_bytes(blob)
-        print(f'{len(rules)} rules ({len(manual)} manual, {len(rules)-len(manual)} ranked), {len(blob)} bytes, {skipped} unsupported ranked rules')
-        qmk_ranked = [(alphabet.decode(t), alphabet.decode(w)) for t, w in rules[len(manual):]]
-        print_ranked_tail(qmk_ranked, ranked_positions, args.pl_count)
-    if args.ahk_output or args.espanso_output:
-        if args.host_scope == 'selected':
-            host_rules = [(alphabet.decode(t), alphabet.decode(w)) for t, w in rules]
-        else:
-            host_rules = merge_host_rules(manual_rows, ranked_rows)
-            if args.nwords is not None:
-                host_rules = host_rules[:args.nwords]
-        if args.ahk_output:
-            write_ahk(args.ahk_output, host_rules)
-        if args.espanso_output:
-            write_espanso(args.espanso_output, host_rules)
-        print(f'{len(host_rules)} host rules ({args.host_scope})')
-        host_ranked = host_rules[manual_count:]
-        if host_ranked != qmk_ranked:
-            print_ranked_tail(host_ranked, ranked_positions, args.pl_count)
+
+    entries = list(interleave([([(source, rank, row) for rank, row in enumerate(rows, 1)], share)
+                               for source, (_, share, rows) in enumerate(sources)]))
+    origin = {}
+    for source, rank, row in entries:
+        origin.setdefault(row, (source, rank))
+
+    alphabet = Alphabet(args.layout)
+    manual, ranked, skipped = encode_rules(alphabet, manual_rows, [row for _, _, row in entries], args.max_length)
+    if args.nwords is not None:
+        ranked = ranked[:args.nwords - len(manual)]
+    rules, blob = fit(manual, ranked, args.budget)
+    if args.output:
+        args.output.parent.mkdir(parents=True, exist_ok=True)
+        write_header(args.output, blob, args.max_length)
+    print(f'{len(rules)} rules ({len(manual)} manual, {len(rules)-len(manual)} ranked), {len(blob)} bytes, {skipped} unsupported ranked rules')
+    print_ranked_tail([(alphabet.decode(t), alphabet.decode(w)) for t, w in rules[len(manual):]], origin, sources)
+
+    if args.ahk_dir:
+        args.ahk_dir.mkdir(parents=True, exist_ok=True)
+        corrected = {alphabet.decode(typo) for typo, _ in rules}
+        for path, _, rows in sources:
+            target = args.ahk_dir / (path.stem + '.ahk')
+            rest = left_out(rows, corrected)
+            write_ahk(target, rest)
+            print(f'  {target.name}: {len(rest)} rules left out of the dictionary')
 
 
 if __name__ == '__main__':

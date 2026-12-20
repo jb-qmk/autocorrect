@@ -8,7 +8,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools'))
-from compile_dictionary import Alphabet, compile_rules, encode_rules, interleave, read_ahk, read_seeds, write_header
+from compile_dictionary import Alphabet, compile_rules, encode_rules, interleave, read_rules, write_header
 
 A = 4
 SPACE, ENTER, TAB = 44, 40, 43
@@ -539,8 +539,8 @@ def main():
             variant.expect(alphabet.encode('jest') + b'\x60')
         print('NO_ACTION_ONESHOT and NO_ACTION_TAPPING builds passed')
         if args.data:
-            manual = [r for p in sorted(args.data.glob('seed*.txt')) for r in read_seeds(p)]
-            ranked = list(interleave(list(read_ahk(args.data / 'typos.ahk')), 32000))
+            manual = [r[:2] for p in sorted(args.data.glob('seed*.tsv')) for r in read_rules(p)]
+            ranked = list(interleave([([r[:2] for r in read_rules(p)], 1) for p in sorted(args.data.glob('typos*.tsv'))]))
             manual, ranked, _ = encode_rules(alphabet, manual, ranked, 20)
             rules = manual + ranked[:300-len(manual)]
             blob = compile_rules(rules)

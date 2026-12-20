@@ -8,7 +8,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools'))
-from compile_dictionary import Alphabet, compile_rules, encode_rules, fit, interleave, read_ahk, read_seeds
+from compile_dictionary import Alphabet, compile_rules, encode_rules, fit, interleave, read_rules
 
 
 class Match(c.Structure):
@@ -70,13 +70,13 @@ def main():
         print(f'Synthetic: {len(random_rules)} positive and {negatives} negative checks passed')
         if not args.data:
             return
-        raw = list(read_ahk(args.data / 'typos.ahk'))
-        seed_groups = {p.stem: list(read_seeds(p)) for p in sorted(args.data.glob('seed*.txt'))}
+        raw = list(interleave([([r[:2] for r in read_rules(p)], 1) for p in sorted(args.data.glob('typos*.tsv'))]))
+        seed_groups = {p.stem: [r[:2] for r in read_rules(p)] for p in sorted(args.data.glob('seed*.tsv'))}
         public_seeds = seed_groups['seed_pl'] + seed_groups['seed_en']
         all_seeds = [r for group in seed_groups.values() for r in group]
         for name, manual_rows in [('ranked', []), ('manual', public_seeds), ('all-seeds', all_seeds)]:
             max_length = max(16, max((len(t) for t, _ in manual_rows), default=0))
-            manual, ranked, skipped = encode_rules(alphabet, manual_rows, interleave(raw, 32000), max_length)
+            manual, ranked, skipped = encode_rules(alphabet, manual_rows, raw, max_length)
             if name == 'all-seeds':
                 budgets = [160 * 1024]
             else:

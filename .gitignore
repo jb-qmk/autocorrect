@@ -1,0 +1,8 @@
+__pycache__/
+/.venv/
+/.idea/
+
+# Working folder of the dictionary generator, if run from tools/ (see tools/README.md)
+/tools/dict/
+/tools/out/
+/tools/words_*.txt

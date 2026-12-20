@@ -115,10 +115,10 @@ mkdir -p users/jbanaszczyk/private
 cd modules/jbanaszczyk/autocorrect/tools
 python3 ./compile_dictionary.py \
     --layout ./polish.json \
-    --manual ../samples/seed_pl.txt \
-    --manual ../samples/seed_en.txt \
-    --ranked-ahk ../samples/typos.ahk \
-    --pl-count 20 \
+    --manual ../samples/seed_pl.tsv \
+    --manual ../samples/seed_en.tsv \
+    --ranked ../samples/typos_pl.tsv:4 \
+    --ranked ../samples/typos_en.tsv:1 \
     --budget 4096 \
     --max-length 20 \
     --output ../../../../users/jbanaszczyk/private/autocorrect_dictionary.h
@@ -132,8 +132,8 @@ Expected compiler output:
 
 ```text
 35 rules (10 manual, 25 ranked), 491 bytes, 0 unsupported ranked rules
-  PL ranked #20: równiże -> również
-  EN ranked #5: hvae -> have
+  typos_pl.tsv ranked #20: równiże -> również
+  typos_en.tsv ranked #5: hvae -> have
 ```
 
 The sample is intentionally small so you can test the entire installation before preparing your own dictionary.
@@ -161,85 +161,89 @@ Use [tools/polish.json](tools/polish.json) as an example when defining the alpha
 character must have a unique underlying A–Z key. The mapping must agree with the host input configuration for both
 typing and applying corrections.
 
-### Manual rules
+### Rule files
 
-See [seed_pl.txt](samples/seed_pl.txt) and [seed_en.txt](samples/seed_en.txt). Each UTF-8 line contains a typo and its
-replacement, separated by whitespace. For example:
+Manual and ranked rules use the same format. Each UTF-8 line contains a typo, its replacement and the kind of mistake,
+separated by tabs or spaces. For example:
 
 ```text
-będize będzie
-jesłi jeśli
-ąż aż
-bracnh branch
+będize	będzie	swap
+jesłi	jeśli	shift
+ąż	aż	extend
+bracnh	branch	swap
 ```
 
-Both words must be lowercase. Blank lines and `#` comments are allowed. Use `--manual` once per file; all manual rules
-take precedence over ranked rules with the same typo. Conflicting manual corrections are rejected. All manual rules must
-fit the limits.
+Both words must be lowercase. Blank lines and `#` comments are allowed.
+
+The kind of mistake is a label of your choice, or several separated by commas (`swap,double`). It may be left out,
+which means `manual`. The compiler requires the column layout but does not use the label; it is there for tools that
+group rules by category.
+
+### Manual rules
+
+See [seed_pl.tsv](samples/seed_pl.tsv) and [seed_en.tsv](samples/seed_en.tsv). Use `--manual` once per file; all manual
+rules take precedence over ranked rules with the same typo. Conflicting manual corrections are rejected. All manual
+rules must fit the limits.
 
 Manual files may contain words in any language representable by the configured alphabet. There is no need to separate
 them by language unless it helps you maintain them.
 
 ### Ranked rules
 
-Use `--ranked` for a UTF-8 file of whitespace-separated pairs, or `--ranked-ahk` to import plain AutoHotkey hotstrings
-in the form `::typo::correction` (not arbitrary AHK scripts). Put the most important rules first.
+See [typos_pl.tsv](samples/typos_pl.tsv) and [typos_en.tsv](samples/typos_en.tsv). Use `--ranked` once per file, with
+the most important rules first in each file.
 
-The supplied [typos.ahk](samples/typos.ahk) contains exactly 20 Polish rules followed by 5 English rules.
-`--pl-count 20` tells the compiler where the Polish section ends and the English section begins. It is a split position
-in the input, not a dictionary limit.
+With several ranked files, a share after the file name sets how they are mixed: `--ranked typos_pl.tsv:4
+--ranked typos_en.tsv:1` takes four rules from the first file, then one from the second, and repeats. The share
+defaults to 1. If a file runs out, the rest of the others is used. Interleaving is applied before selection, so
+duplicates, manual overrides and size limits can change the final ratio. It is a priority policy, not language
+detection.
 
-With this option the compiler takes four rules from the first section, then one from the second, and repeats until both
-sections are exhausted. The 4:1 interleaving is applied before selection; if a section runs out, the rest of the other
-section is used. Duplicates, manual overrides and size limits can change the final ratio. It is a priority policy, not
-language detection.
+The compiler does not generate typos or check whether a rule could change a valid word in another language; curate
+your rules accordingly.
 
-Omit `--pl-count` for a single language or for a ranked list whose order you have already chosen. For other language
-combinations or ratios, prepare the combined order yourself. The compiler does not generate typos or check whether a
-rule could change a valid word in another language; curate your rules accordingly.
+If you want to generate ranked rules instead of writing them by hand, [tools/](tools/README.md) also contains a
+generator of typo lists from word frequencies (`gen.py`, tuned for Polish and English) and helper scripts around it.
+It is optional: the compiler only needs the rule files.
 
 ### Compiler options
 
-| Option                       | Meaning                                                                                                           |
-|------------------------------|-------------------------------------------------------------------------------------------------------------------|
-| `--layout FILE`              | Required JSON alphabet mapping.                                                                                   |
-| `--manual FILE`              | Mandatory rules; repeat for additional files.                                                                     |
-| `--ranked FILE`              | Ranked rules as whitespace-separated pairs.                                                                       |
-| `--ranked-ahk FILE`          | Ranked rules as plain AHK hotstrings; alternative to `--ranked`.                                                  |
-| `--pl-count N`               | First-section size; enables 4:1 interleaving.                                                                     |
-| `--budget BYTES`             | Maximum serialized QMK dictionary size; default 163840 (160 KiB). Choose a budget that fits your target firmware. |
-| `--nwords N`                 | Maximum total number of rules, including manual rules, not distinct replacement words. Optional.                  |
-| `--max-length N`             | Maximum typo length tracked by the runtime; default 16. The generated header carries this value.                  |
-| `--output FILE`              | Generated QMK C header.                                                                                           |
-| `--binary FILE`              | Optional raw dictionary binary.                                                                                   |
-| `--ahk-output FILE`          | Optional AutoHotkey hotstring export.                                                                             |
-| `--espanso-output FILE`      | Optional Espanso word-replacement export.                                                                         |
-| `--host-scope all\|selected` | Export all merged rules (default), or only the QMK-selected subset.                                               |
+| Option                  | Meaning                                                                                                           |
+|-------------------------|-------------------------------------------------------------------------------------------------------------------|
+| `--layout FILE`         | Required JSON alphabet mapping.                                                                                   |
+| `--manual FILE`         | Mandatory rules; repeat for additional files.                                                                     |
+| `--ranked FILE[:SHARE]` | Rules to choose from, best first; repeat for additional files. `SHARE` sets the interleaving, default 1.          |
+| `--budget BYTES`        | Maximum serialized QMK dictionary size; default 163840 (160 KiB). Choose a budget that fits your target firmware. |
+| `--nwords N`            | Maximum total number of rules, including manual rules, not distinct replacement words. Optional.                  |
+| `--max-length N`        | Maximum typo length tracked by the runtime; default 16. The generated header carries this value.                  |
+| `--output FILE`         | Generated QMK C header.                                                                                           |
+| `--ahk-dir DIR`         | Folder for the ranked rules left out of the dictionary, as AutoHotkey hotstrings.                                 |
 
-At least one output is required. QMK output obeys both the byte and rule limits. By default, host exports are not
-constrained by the QMK byte budget, but still obey `--nwords`. With `--host-scope selected` they contain exactly the
-rules selected for QMK. Host-only generation is also supported.
+At least one of `--output` and `--ahk-dir` is required. Missing output folders are created.
 
 The compiler reports the selected rule count, manual/ranked breakdown, serialized size, unsupported ranked entries and
-the last selected rank in each input section. Unsupported or overlength manual entries cause an error; unsupported
+the last selected rank in each ranked file. Unsupported or overlength manual entries cause an error; unsupported
 ranked entries are skipped.
 
-### Optional host exports
+### Rules left out of the dictionary
 
-From `tools/`, to generate the same sample rules for AutoHotkey and Espanso:
+The ranked rules that did not fit into the firmware can be handed to a host tool. `--ahk-dir DIR` writes one AutoHotkey
+file per ranked file, named after it (`typos_pl.tsv` gives `typos_pl.ahk`), with plain `::typo::correction` hotstrings
+in the original order. Rules compiled into the dictionary, manual ones included, are not repeated there. A typo found
+in several ranked files is written to the first of them only.
 
 ```sh
 python3 ./compile_dictionary.py \
     --layout ./polish.json \
-    --manual ../samples/seed_pl.txt \
-    --manual ../samples/seed_en.txt \
-    --ranked-ahk ../samples/typos.ahk \
-    --pl-count 20 \
-    --ahk-output autocorrect.ahk \
-    --espanso-output autocorrect.yml
+    --manual ../samples/seed_pl.tsv \
+    --manual ../samples/seed_en.tsv \
+    --ranked ../samples/typos_pl.tsv:4 \
+    --ranked ../samples/typos_en.tsv:1 \
+    --nwords 20 \
+    --ahk-dir ./out
 ```
 
-These exports are optional; the firmware does not use them. Keep personal dictionary inputs and generated private
+These files are optional; the firmware does not use them. Keep personal dictionary inputs and generated private
 headers outside the public module repository. Only the sample data is distributed here.
 
 ## Behavior
@@ -456,8 +460,8 @@ not model actual USB or Bluetooth HID traffic. The tests cover corrections, undo
 stored on/off state. They also type random sequences with holds and rollover and require every correction to replace a
 typo that is really present in the host text.
 
-Both scripts accept `--data DIR` to replay real rules as well. The directory must contain the `seed*.txt` files and the
-full generated `typos.ahk`. Target firmware builds and hardware tests are separate.
+Both scripts accept `--data DIR` to replay real rules as well. The directory must contain `seed*.tsv` and `typos*.tsv`
+files, for example [samples/](samples/). Target firmware builds and hardware tests are separate.
 
 ## License
 
