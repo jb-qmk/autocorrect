@@ -1,80 +1,135 @@
 # Dictionary tools
 
-Scripts that prepare the dictionary compiled into the firmware. Python 3, standard library only, except where noted.
+Scripts that prepare the dictionary compiled into the firmware. Python 3. `wordfreq` and `pyarrow` (`requirements.txt`) are
+needed only for the first run of `gen.py` and `calibrate.py`, see below; the rest uses the standard library.
 
-| Script                   | Purpose                                                                                      |
-|--------------------------|----------------------------------------------------------------------------------------------|
-| `compile_dictionary.py`  | Packs rule files into the dictionary header (see the [module README](../README.md))         |
-| `gen.py`                 | Generates ranked typo lists for Polish and English from word frequencies                     |
-| `fetch_dict.py`          | Exports word frequency lists from `wordfreq` (needs `wordfreq`)                              |
-| `calibrate.py`           | Measures how often each kind of mistake occurs in real typos (needs `wordfreq`, `pyarrow`)   |
-| `own_words.py`           | Collects your own vocabulary and typo candidates from Claude Code messages                   |
-| `polish.json`            | Alphabet mapping for the extra Polish letters                                                |
-| `requirements.txt`       | Python packages for `fetch_dict.py` and `calibrate.py`                                       |
+`compile_dictionary.py` needs only rule files you provide (see the [module README](../README.md)). The other scripts
+are an optional pipeline that produces such files. The generator is tuned for Polish and English; the compiler is not.
 
-`compile_dictionary.py` needs only rule files. The other scripts are an optional pipeline that produces such files.
-The generator is tuned for Polish and English; the compiler is not.
+| Script                  | Purpose                                                                           |
+|-------------------------|-----------------------------------------------------------------------------------|
+| `own_words.py`          | Collects your own vocabulary and probable typos from your chat history            |
+| `calibrate.py`          | Measures how often each kind of mistake occurs in real typos                      |
+| `gen.py`                | Generates ranked typo lists for Polish and English from word frequencies          |
+| `compile_dictionary.py` | Packs rule files into the dictionary header                                       |
+| `polish.json`           | Alphabet mapping for the extra Polish letters                                     |
 
 ## Working folder
 
 The scripts do not use paths relative to themselves. They read their inputs from the **current directory** and write
-their output there, so run them from a folder of your own, outside this repository, and call them by path. The
-folder keeps your personal data, for example `users/<name>/private/autocorrect/`.
+their output there. Run them from a folder of your own, outside this repository, and call them by path. It keeps your
+personal data, for example `users/<name>/private/autocorrect/`.
 
 ```sh
 TOOLS=/path/to/modules/jbanaszczyk/autocorrect/tools
-mkdir -p ~/my_dict && cd ~/my_dict
+cd /path/to/working/folder
 ```
 
 If you run them from `tools/` itself, everything lands in `tools/`; the module's `.gitignore` keeps the generated
 folders out of Git.
 
-## Running `gen.py`
+## Order
+
+### 1. `own_words.py`: your own vocabulary
 
 ```sh
-python3 $TOOLS/gen.py
+python3 $TOOLS/own_words.py --name NAME [--source claude] [--path DIR]
 ```
 
-It takes about 6 minutes. It needs `dict/pl_wordfreq.txt` and `dict/en_wordfreq.txt`; create them first with
-`fetch_dict.py`:
+Reads what you typed in chats. `--name` is required and identifies the source, for example a machine. Sources:
+`claude` (Claude Code logs, `~/.claude/projects/*/*.jsonl`, or `DIR/*/*.jsonl`).
+
+Creates:
+
+- `own_<name>.txt`: how many times you used each word. One source, one file. A rerun keeps the larger of the old and the
+  new count of each word, so deleted logs do not shrink it and nothing is counted twice.
+- `stems_en.txt`: English words you inflect the Polish way (`task` protects `tasków`, `taskiem`). Only appended to.
+- `out/own_candidates.tsv`: unknown words one edit away from a known one, probably your typos. Built from the current
+  run only, overwritten every time. Nothing reads it.
+
+By hand:
+
+- Go through `out/own_candidates.tsv`. Copy the real typos into a `seed*.tsv` file (`typo`, `word`, kind of mistake)
+  and ignore the rest.
+- Go through what was appended to `stems_en.txt`. Put `#` in front of a wrong word to keep it out, add a missing one as
+  a new line.
+
+`gen.py` adds up every `own_<name>.txt`: different sources are different conversations. Words already in the `wordfreq`
+lists rank higher by `own_boost` times their count.
+
+### 2. `calibrate.py`: weights of the mistake kinds
 
 ```sh
-python3 -m venv .venv
-.venv/bin/pip install -r $TOOLS/requirements.txt
-.venv/bin/python $TOOLS/fetch_dict.py
+python3 $TOOLS/calibrate.py
 ```
 
-Files in the working folder:
+Prints how often each kind of mistake occurs in real typos, relative to a transposition. Copy the numbers by hand into
+`[weight]` in `gen.toml`. It is needed rarely, for example after adding many new `seed*.tsv` typos.
 
-| File                                | Role                                                                                       |
-|-------------------------------------|--------------------------------------------------------------------------------------------|
-| `dict/{pl,en}_wordfreq.txt`         | Input, from `fetch_dict.py`. Frequency per billion words                                   |
-| `words_pl.txt`, `words_en.txt`      | Words to protect. Created by `gen.py`, then yours to edit; `gen.py` only appends to them   |
-| `own.txt`                           | Optional. Your vocabulary, `word count` per line; frequent words get a boost               |
-| `stems_en.txt`                      | Optional. English words inflected the Polish way (`task` protects `tasków`, `taskiem`)     |
-| `seed*.tsv`                         | Optional. Typos you really made; used only to measure the output in `out/report.txt`       |
-| `out/typos_pl.tsv`, `out/typos_en.tsv` | Output: typo, word, kind of mistake, best ranked first                                  |
-| `out/report.txt`                    | How much of your `seed*.tsv` the output covers, at several sizes                           |
+The weights come from two sets of real typos:
 
-Tune it with the constants at the top of `gen.py`: `TYPO_COUNT` (size of the output), `WORD_COUNT` (how many words
-are protected), `WEIGHT` (how likely each kind of mistake is), `REAL_RATIO*` and `REAL_OTHER` (what counts as a real
-word rather than a typo), `OWN_BOOST` and `OWN_KNOWN` (your vocabulary), `ENDINGS` (Polish inflection of English
-words).
+- `dict/pairs.tsv`: English typos that people corrected in GitHub commits (typo, correction, count), single words only.
+  For each pair the script finds the kind of mistake (`variants()` in `gen.py`) and counts it.
+- `seed*.tsv`: your own typos. Polish weights can come only from here.
 
-## Other scripts
+When `dict/pairs.tsv` is missing, the script builds it from `dict/train.parquet`, the
+[GitHub Typo Corpus](https://huggingface.co/datasets/chirunder/github_typo_corrections), which it downloads when missing.
+
+### 3. `gen.py`: generating the typos
 
 ```sh
-.venv/bin/python $TOOLS/calibrate.py   # weights of the mistake kinds, from real typos
-python3 $TOOLS/own_words.py            # out/own.txt, stems_en.txt, out/own_candidates.tsv
+python3 $TOOLS/gen.py          # about 6 minutes
 ```
 
-- `calibrate.py` reads `dict/gtc/pairs.tsv`. When it is missing, the script builds it from
-  `dict/gtc/train.parquet`, the [GitHub Typo Corpus](https://huggingface.co/datasets/chirunder/github_typo_corrections),
-  which you download first.
-- `own_words.py` reads your Claude Code history in `~/.claude/projects` on the current host. It writes the counts to
-  `out/own.txt` but never touches `own.txt`, which you maintain by hand. It appends to `stems_en.txt`; put `#` in
-  front of a wrong word to keep it out. `out/own_candidates.tsv`, the unknown words one edit away from a known one, is
-  overwritten on every run.
+Reads `own_*.txt`, `stems_en.txt`, `words_*.txt` and `seed*.tsv`, plus word frequencies from the `wordfreq` package
+(`pip install -r $TOOLS/requirements.txt`).
+
+Creates:
+
+- `out/typos_pl.tsv`, `out/typos_en.tsv`: typo, word, kind of mistake, best ranked first.
+- `out/report.txt`: how much of your `seed*.tsv` the output covers at several sizes, and why the rest is missing.
+- `words_pl.txt`, `words_en.txt`: the words to protect. Created only when missing; later `gen.py` only appends to them
+  (when `word_count` grows). Edit them by hand: delete a line to drop a word, add a line to add one.
+
+By hand: read `out/report.txt`.
+
+Settings are optional, in `gen.toml` in the working folder; what is missing keeps the default from `gen.py`:
+`word_count` (how many words are protected), `typo_count` (size of the output), `[weight]` (how likely each kind of
+mistake is), `real_ratio`, `real_ratio_alt` and `real_other` (what counts as a real word rather than a typo),
+`own_boost` and `own_known` (your vocabulary). A misspelled key is an error. The Polish inflection of English words
+(`ENDINGS`) is in `gen.py`.
+
+### 4. `compile_dictionary.py`: the dictionary
+
+```sh
+python3 $TOOLS/compile_dictionary.py \
+    --layout $TOOLS/polish.json \
+    --manual seed_pl.tsv --manual seed_en.tsv \
+    --ranked out/typos_pl.tsv:4 --ranked out/typos_en.tsv:1 \
+    --max-length 20 \
+    --output /path/to/userspace/users/<name>/private/autocorrect_dictionary.h \
+    --list out/dictionary.tsv \
+    --ahk-dir out
+```
+
+All `seed*.tsv` rules go in, followed by as many of `out/typos_*.tsv` as fit the budget, four Polish rules to one
+English. `out/dictionary.tsv` lists what went in, in the order it was added. What did not fit is written to
+`out/typos_pl.ahk` and `out/typos_en.ahk`. See the
+[module README](../README.md#compiler-options) for all options.
+
+## Files in the working folder
+
+| File                                   | Made by                        | Read by                                      |
+|----------------------------------------|--------------------------------|----------------------------------------------|
+| `dict/pairs.tsv`, `dict/train.parquet` | `calibrate.py`                | `calibrate.py`                               |
+| `own_<name>.txt`                       | `own_words.py`                 | `gen.py`                                     |
+| `stems_en.txt`                         | `own_words.py`, you            | `gen.py`, `own_words.py`                     |
+| `gen.toml`                             | you                            | `gen.py`                                     |
+| `seed*.tsv`                            | you                            | `compile_dictionary.py`, `gen.py`, `calibrate.py` |
+| `words_pl.txt`, `words_en.txt`         | `gen.py`, you                  | `gen.py`                                     |
+| `out/typos_{pl,en}.tsv`, `out/report.txt` | `gen.py`                    | `compile_dictionary.py` (typos)              |
+| `out/own_candidates.tsv`               | `own_words.py`                 | you                                          |
+| `out/typos_{pl,en}.ahk`                | `compile_dictionary.py`        | optional, a host tool                        |
 
 ## Format of the rule files
 
@@ -86,24 +141,3 @@ mozę	może	shift
 
 The third column is the kind of mistake: `swap`, `miss`, `extend`, `drop`, `strip`, `shift`, `double`, `insert`,
 `subst`, `vowel` (see `variants()` in `gen.py`). Two mistakes in one word: `swap,double`. Unknown: `manual`.
-
-The result is deterministic for a given `wordfreq` version (identical to the byte with 3.1.1); another version may give
-different dictionaries.
-
-## Building the dictionary
-
-From the working folder:
-
-```sh
-python3 $TOOLS/compile_dictionary.py \
-    --layout $TOOLS/polish.json \
-    --manual seed_pl.tsv --manual seed_en.tsv \
-    --ranked out/typos_pl.tsv:4 --ranked out/typos_en.tsv:1 \
-    --max-length 20 \
-    --output /path/to/userspace/users/<name>/private/autocorrect_dictionary.h \
-    --ahk-dir out
-```
-
-All `seed*.tsv` rules go in, followed by as many of `out/typos_*.tsv` as fit the budget, four Polish rules to one
-English. What did not fit is written to `out/typos_pl.ahk` and `out/typos_en.ahk`. See the
-[module README](../README.md#compiler-options) for all options.

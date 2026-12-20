@@ -1,17 +1,22 @@
 #!/usr/bin/env python3
-"""My own vocabulary, from what I typed to Claude Code (~/.claude/projects/*/*.jsonl, user messages only).
+"""My own vocabulary, from what I typed in chats (user messages only).
 
-Run from the working folder, as gen.py:  python3 /path/to/tools/own_words.py
+Run from the working folder:  python3 /path/to/tools/own_words.py [--source claude] [--path DIR] --name NAME
 
-1. out/own.txt: word counts on this host. gen.py boosts the frequency of the words in own.txt, which is kept by hand:
-   this script never writes to it.
+One source, one file. Sources: claude (Claude Code logs, ~/.claude/projects/*/*.jsonl, or DIR/*/*.jsonl with --path).
+NAME identifies the source, e.g. the machine.
+
+1. own_<NAME>.txt: word counts of this source. A rerun keeps the larger count of each word, so logs that rotated away
+   are not lost. gen.py adds up every own_<NAME>.txt (independent sources), and boosts the frequency of the words
+   in them.
 2. stems_en.txt: English words I inflect the Polish way ("tasków" -> task). Only appended to, so it can be
    edited by hand: '#' in front of a wrong word keeps it out, a missing word is a new line.
 3. out/own_candidates.tsv: unknown words one edit away from a known one: probably my typos, to pick seeds from.
    count, typo, guessed word, kind of edit, language, log10 frequency of the guess
-   Overwritten on every run: notes written into it are lost.
+   Counted from this run only. Overwritten on every run: notes written into it are lost.
 """
 
+import argparse
 import collections
 import glob
 import json
@@ -32,15 +37,18 @@ LETTERS = 'aąbcćdeęfghijklłmnńoóprsśtuwyzźżqvx'
 # How frequent (per billion words) an English word must be to count as the stem of a Polish form.
 STEM_MIN = 1000
 STEMS_HEADER = """\
-# English words I inflect the Polish way: task -> tasków, taskiem. gen.py never makes a typo out of such a form,
-# own_words.py never lists it as a candidate. own_words.py appends the words found in my messages (with the form).
-# A wrong one: put '#' in front of it and it stays out. A missing one: add a line.
+# English words I inflect the Polish way (task -> tasków, taskiem). gen.py never makes a typo out of such a form,
+# own_words.py never lists it as a candidate.
+# Syntax: one word per line. From a '#' after the word on, the line is only a comment:
+# own_words.py writes there the form it found.
+# The forms are made from ENDINGS in gen.py, so list the word once, not its forms.
+# To turn a word off, comment it out with '#' in front. own_words.py then does not add it again.
 """
 
 
-def messages():
-    for path in glob.glob(os.path.expanduser('~/.claude/projects/*/*.jsonl')):
-        for line in open(path, encoding='utf-8', errors='replace'):
+def claude_messages(path):
+    for log in glob.glob(os.path.join(os.path.expanduser(path), '*/*.jsonl')):
+        for line in open(log, encoding='utf-8', errors='replace'):
             try:
                 o = json.loads(line)
             except ValueError:
@@ -56,6 +64,9 @@ def messages():
                 for pattern, repl in TEXT_ONLY:
                     m = pattern.sub(repl, m)
                 yield m
+
+
+SOURCES = {'claude': (claude_messages, '~/.claude/projects')}
 
 
 def edits(t):
@@ -105,12 +116,24 @@ def add_stems(counts):
     return new
 
 
-def main():
-    counts = collections.Counter(w for m in messages() for w in WORD.findall(m) if w.islower())
-    os.makedirs('out', exist_ok=True)
-    with open('out/own.txt', 'w', encoding='utf-8') as out:
+def save_counts(path, counts):
+    for w, n in gen.load_dict(path).items() if os.path.exists(path) else ():
+        counts[w] = max(counts[w], n)
+    with open(path, 'w', encoding='utf-8') as out:
         for w, n in counts.most_common():
             out.write(f'{w} {n}\n')
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--source', choices=SOURCES, default='claude')
+    parser.add_argument('--path', help='Folder with the source data; default depends on the source')
+    parser.add_argument('--name', required=True, help='Identifies the source; its counts go to own_<name>.txt')
+    args = parser.parse_args()
+    read, default_path = SOURCES[args.source]
+    counts = collections.Counter(w for m in read(args.path or default_path) for w in WORD.findall(m) if w.islower())
+    os.makedirs('out', exist_ok=True)
+    save_counts(f'own_{args.name}.txt', collections.Counter(counts))
     stems = add_stems(counts)
 
     found = []

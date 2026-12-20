@@ -238,11 +238,12 @@ def main():
     parser.add_argument('--max-length', type=int, default=16)
     parser.add_argument('--nwords', type=int, help='Maximum total number of rules, including manual rules')
     parser.add_argument('--output', type=Path, help='QMK dictionary header')
+    parser.add_argument('--list', type=Path, help='TSV of the rules in the dictionary, in the order they were added')
     parser.add_argument('--ahk-dir', type=Path,
                         help='Folder for the ranked rules left out of the dictionary, one AutoHotkey file per ranked '
                              'file')
     args = parser.parse_args()
-    if not (args.output or args.ahk_dir):
+    if not (args.output or args.ahk_dir or args.list):
         parser.error('At least one output is required')
     if args.nwords is not None and args.nwords < 0:
         parser.error('Invalid rule count limit')
@@ -269,6 +270,16 @@ def main():
     if args.output:
         args.output.parent.mkdir(parents=True, exist_ok=True)
         write_header(args.output, blob, args.max_length)
+    if args.list:
+        kinds = {}
+        for path in args.manual + [path for path, _ in args.ranked]:
+            for typo, correction, kind in read_rules(path):
+                kinds.setdefault((typo, correction), kind)
+        args.list.parent.mkdir(parents=True, exist_ok=True)
+        with args.list.open('w', encoding='utf-8', newline='\n') as out:
+            for typo, correction in rules:
+                typo, correction = alphabet.decode(typo), alphabet.decode(correction)
+                out.write(f'{typo}\t{correction}\t{kinds.get((typo, correction), "manual")}\n')
     print(f'{len(rules)} rules ({len(manual)} manual, {len(rules)-len(manual)} ranked), {len(blob)} bytes, {skipped} unsupported ranked rules')
     print_ranked_tail([(alphabet.decode(t), alphabet.decode(w)) for t, w in rules[len(manual):]], origin, sources)
 

@@ -1,27 +1,34 @@
 #!/usr/bin/env python3
 """How often each kind of mistake happens in real typos, per generated variant, relative to a transposition.
 
-Needs the venv (see fetch_dict.py) plus pyarrow. Run from the working folder:  .venv/bin/python /path/to/tools/calibrate.py
-Real typos: dict/gtc/train.parquet (GitHub Typo Corpus, huggingface.co/datasets/chirunder/github_typo_corrections),
-reduced to single-word replacements in dict/gtc/pairs.tsv on the first run, and the seed*.tsv files.
+Needs pyarrow (requirements.txt). Run from the working folder:  .venv/bin/python /path/to/tools/calibrate.py
+Real typos: dict/train.parquet (GitHub Typo Corpus, huggingface.co/datasets/chirunder/github_typo_corrections),
+downloaded when missing and reduced to single-word replacements in dict/pairs.tsv on the first run, and the seed*.tsv files.
 """
 
 import collections
 import difflib
 import os
 import re
+import urllib.request
 
 import gen
 
-PAIRS = 'dict/gtc/pairs.tsv'
+PAIRS = 'dict/pairs.tsv'
+PARQUET = 'dict/train.parquet'
+PARQUET_URL = 'https://huggingface.co/api/datasets/chirunder/github_typo_corrections/parquet/default/train/0.parquet'
 
 
 def github_pairs():
     if not os.path.exists(PAIRS):
         import pyarrow.parquet as pq
+        if not os.path.exists(PARQUET):
+            os.makedirs('dict', exist_ok=True)
+            print(f'Downloading {PARQUET_URL}')
+            urllib.request.urlretrieve(PARQUET_URL, PARQUET)
         word = re.compile(r'[A-Za-z]+')
         pairs = collections.Counter()
-        for r in pq.read_table('dict/gtc/train.parquet').to_pylist():
+        for r in pq.read_table(PARQUET).to_pylist():
             a, b = word.findall(r['text']), word.findall(r['correction'])
             if abs(len(a) - len(b)) > 2:
                 continue

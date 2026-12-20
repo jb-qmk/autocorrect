@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Typo list generator for Polish (Programmer's layout, RightAlt letters) and English.
 
-Run from the working folder (it holds the inputs and receives the output), e.g.:  python3 /path/to/tools/gen.py
+Run from the working folder (it holds the inputs and receives the output)
 
-1. words_pl.txt / words_en.txt: the words to protect, picked from dict/*_wordfreq.txt. gen.py only appends to them
+1. words_pl.txt / words_en.txt: the words to protect, picked from dict/*_wordfreq.txt (made from the wordfreq package when missing). gen.py only appends to them
    (when WORD_COUNT grows), so they can be edited by hand: delete a line to drop a word, add a line to add one,
    '#' starts a comment.
 2. out/typos_pl.tsv, out/typos_en.tsv: typo, word, kind of mistake. Tab-separated, best ranked first.
@@ -11,7 +11,22 @@ Run from the working folder (it holds the inputs and receives the output), e.g.:
 """
 
 import collections
+import glob
 import os
+import tomllib
+
+CONFIG_FILE = 'gen.toml'
+CONFIG = tomllib.load(open(CONFIG_FILE, 'rb')) if os.path.exists(CONFIG_FILE) else {}
+SETTINGS = set()
+
+
+def setting(name, default):
+    """The value from gen.toml in the working folder, else the default. A table is merged key by key."""
+    SETTINGS.add(name)
+    if isinstance(default, dict):
+        return {**default, **CONFIG.get(name, {})}
+    return CONFIG.get(name, default)
+
 
 ALT = {'ą': 'a', 'ć': 'c', 'ę': 'e', 'ł': 'l', 'ń': 'n', 'ó': 'o', 'ś': 's', 'ż': 'z', 'ź': 'x'}
 BACK = {v: k for k, v in ALT.items()}
@@ -20,9 +35,9 @@ ALTABLE = set(ALT.values())
 MIN_LEN, MAX_LEN = 2, 16
 # Shorter words get only RightAlt mistakes: "sie", "żę". A letter mistake in them would hit another word.
 LETTER_MIN_LEN = 4
-WORD_COUNT = {'pl': 60000, 'en': 20000}
+WORD_COUNT = setting('word_count', {'pl': 60000, 'en': 20000})
 # Size of out/typos_<lang>.tsv. None: every typo of every word.
-TYPO_COUNT = {'pl': 32000, 'en': 8000}
+TYPO_COUNT = setting('typo_count', {'pl': 32000, 'en': 8000})
 # Sizes compared in the report, as a fraction of TYPO_COUNT.
 REPORT_SCALE = (0.125, 0.25, 0.5, 1, 2, None)
 PL_LETTERS = set('abcdefghijklmnoprstuwyz') | set(ALT)
@@ -30,8 +45,8 @@ EN_LETTERS = set('abcdefghijklmnopqrstuvwxyz')
 
 # How likely one typo of each kind is, relative to one transposition. From real typos (calibrate.py): letter
 # kinds from GitHub commits and my own messages, RightAlt kinds from my own messages only (few samples).
-WEIGHT = {'swap': 1.0, 'miss': 1.0, 'extend': 1.5, 'drop': 1.5, 'strip': 1.0, 'shift': 0.8,
-          'double': 0.15, 'insert': 0.05, 'subst': 0.04, 'vowel': 0.5}
+WEIGHT = setting('weight', {'swap': 1.0, 'miss': 1.3, 'extend': 2.5, 'drop': 2.5, 'strip': 1.0, 'shift': 0.8,
+                            'double': 0.2, 'insert': 0.03, 'subst': 0.04, 'vowel': 0.5})
 # Letter mistakes never touch the first letter: the start of a word is typed deliberately.
 # RightAlt mistakes can happen anywhere.
 PROTECTED = 1
@@ -39,10 +54,10 @@ ALT_KINDS = {'strip', 'drop', 'shift', 'extend'}
 
 # A typo is a real word when its own language uses it at least this often relative to the target.
 # Polish web text is full of words typed without RightAlt ("moze"), so those forms get more room.
-REAL_RATIO = 0.02
-REAL_RATIO_ALT = 0.15
+REAL_RATIO = setting('real_ratio', 0.02)
+REAL_RATIO_ALT = setting('real_ratio_alt', 0.15)
 # Or when the other language uses it at least this often (per billion words) and more than its own language.
-REAL_OTHER = 300
+REAL_OTHER = setting('real_other', 300)
 
 ROWS = ('qwertyuiop', 'asdfghjkl', 'zxcvbnm')
 NEAR = collections.defaultdict(set)
@@ -62,12 +77,29 @@ def load_dict(path):
     return freq
 
 
-# Each use of a word in my own messages (own.txt, counted by own_words.py) adds this much frequency.
+# Each use of a word in my own messages (own_<name>.txt, counted by own_words.py) adds this much frequency.
 # Only for words already known: my typos are in there too.
-OWN_BOOST = 10000
-OWN_KNOWN = 100
+OWN_BOOST = setting('own_boost', 10000)
+OWN_KNOWN = setting('own_known', 100)
 
-FREQ = {lang: load_dict(f'dict/{lang}_wordfreq.txt') for lang in ('pl', 'en')}
+if set(CONFIG) - SETTINGS:
+    raise SystemExit(f'{CONFIG_FILE}: unknown setting(s): {", ".join(sorted(set(CONFIG) - SETTINGS))}')
+
+def wordfreq_file(lang):
+    """dict/<lang>_wordfreq.txt, exported from the wordfreq package (needs it) when missing. Frequency per billion."""
+    path = f'dict/{lang}_wordfreq.txt'
+    if not os.path.exists(path):
+        from wordfreq import get_frequency_dict
+        os.makedirs('dict', exist_ok=True)
+        with open(path, 'w', encoding='utf-8') as out:
+            for w, f in sorted(get_frequency_dict(lang, 'large').items(), key=lambda x: -x[1]):
+                n = round(f * 1e9)
+                if n >= 1 and w.isalpha():
+                    out.write(f'{w} {n}\n')
+    return path
+
+
+FREQ = {lang: load_dict(wordfreq_file(lang)) for lang in ('pl', 'en')}
 
 # English words inflected the Polish way ("tasków", "commitem", "jirą") are words, never typos.
 # stems_en.txt lists the English words: own_words.py appends the ones it finds in my messages.
@@ -107,14 +139,17 @@ LETTERS = {'pl': PL_LETTERS, 'en': EN_LETTERS}
 
 
 def add_own_words():
-    if not os.path.exists('own.txt'):
-        return
-    for w, n in load_dict('own.txt').items():
+    """own_<name>.txt: counts of independent sources (made by own_words.py), so they add up."""
+    totals = collections.Counter()
+    for path in sorted(glob.glob('own_*.txt')):
+        totals.update(load_dict(path))
+    for w, n in totals.items():
         lang = max(FREQ, key=lambda lang: FREQ[lang].get(w, 0))
         if FREQ[lang].get(w, 0) >= OWN_KNOWN:
             FREQ[lang][w] += OWN_BOOST * n
-    for lang in FREQ:
-        FREQ[lang] = dict(sorted(FREQ[lang].items(), key=lambda x: -x[1]))
+    if totals:
+        for lang in FREQ:
+            FREQ[lang] = dict(sorted(FREQ[lang].items(), key=lambda x: -x[1]))
 
 
 add_own_words()
@@ -290,14 +325,15 @@ def main():
                       f'{len(rows)} typos of {len(every[lang])}, {dict(kinds.most_common())}')
         rank = {t: (i, w) for i, (_, t, w, _) in enumerate(every[lang])}
         sizes = [size(lang, s) for s in REPORT_SCALE]
-        report.append('  covered at size ' + ' / '.join(str(s or 'all') for s in sizes))
-        for path in seed_files(lang):
+        names = seed_files(lang)
+        width = max(map(len, names), default=0) + 4
+        report.append('  seeds found among the first N typos of the list:')
+        report.append(' ' * (2 + width) + ''.join(f'{s or "all":>7}' for s in sizes) + f'{"seeds":>8}')
+        for path in names:
             pairs = seeds(path)
-            counts = []
-            for s in sizes:
-                counts.append(sum(1 for t, c in pairs if t in rank and rank[t][1] == c
-                                  and (s is None or rank[t][0] < s)))
-            report.append(f'    {path}: ' + ' / '.join(map(str, counts)) + f'  of {len(pairs)}')
+            counts = [sum(1 for t, c in pairs if t in rank and rank[t][1] == c and (s is None or rank[t][0] < s))
+                      for s in sizes]
+            report.append(f'  {path:<{width}}' + ''.join(f'{n:>7}' for n in counts) + f'{len(pairs):>8}')
         for path in seed_files(lang):
             missing = []
             for t, c in seeds(path):
@@ -313,7 +349,7 @@ def main():
                 elif is_real_word(t, lang, FREQ[lang].get(c, 1), v[t]):
                     why = f'typo is a real word ({v[t]})'
                 elif t in rank and rank[t][1] == c:
-                    why = f'below the TYPO_COUNT cut (rank {rank[t][0]}, {v[t]})'
+                    why = f'below the typo_count cut (rank {rank[t][0]}, {v[t]})'
                 elif t in rank:
                     why = f'goes to {rank[t][1]} instead ({v[t]})'
                 else:

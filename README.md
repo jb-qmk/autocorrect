@@ -217,9 +217,10 @@ It is optional: the compiler only needs the rule files.
 | `--nwords N`            | Maximum total number of rules, including manual rules, not distinct replacement words. Optional.                  |
 | `--max-length N`        | Maximum typo length tracked by the runtime; default 16. The generated header carries this value.                  |
 | `--output FILE`         | Generated QMK C header.                                                                                           |
+| `--list FILE`           | TSV of the rules in the dictionary (typo, correction, kind of mistake), in the order they were added: manual rules first. |
 | `--ahk-dir DIR`         | Folder for the ranked rules left out of the dictionary, as AutoHotkey hotstrings.                                 |
 
-At least one of `--output` and `--ahk-dir` is required. Missing output folders are created.
+At least one of `--output`, `--list` and `--ahk-dir` is required. Missing output folders are created.
 
 The compiler reports the selected rule count, manual/ranked breakdown, serialized size, unsupported ranked entries and
 the last selected rank in each ranked file. Unsupported or overlength manual entries cause an error; unsupported
