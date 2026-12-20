@@ -34,6 +34,7 @@
 #define MOD_MASK_SHIFT 0x22
 #define ALGR(kc) ((kc) | 0x1400)
 #define S(kc) ((kc) | 0x0200)
+#define RSA(kc) ((kc) | 0x1600)
 #define IS_QK_MODS(kc) ((kc) >= 0x0100 && (kc) <= 0x1fff)
 #define QK_MODS_GET_MODS(kc) (((kc) >> 8) & 0x1f)
 #define QK_MODS_GET_BASIC_KEYCODE(kc) ((kc) & 0xff)
@@ -50,7 +51,15 @@
 #define CAPS_WORD_ENABLE
 
 typedef struct {
+    uint8_t col;
+    uint8_t row;
+} keypos_t;
+#define KEYEQ(keya, keyb) ((keya).row == (keyb).row && (keya).col == (keyb).col)
+uint32_t timer_read32(void);
+uint32_t timer_elapsed32(uint32_t last);
+typedef struct {
     struct {
+        keypos_t key;
         bool pressed;
     } event;
     struct {
@@ -77,3 +86,6 @@ led_t host_keyboard_led_state(void);
 bool is_caps_word_on(void);
 bool process_record_autocorrect_kb(uint16_t keycode, keyrecord_t* record);
 void suspend_wakeup_init_autocorrect_kb(void);
+void eeconfig_update_autocorrect_datablock(const void* data, uint32_t offset, uint32_t length);
+void eeconfig_read_autocorrect_datablock(void* data, uint32_t offset, uint32_t length);
+void keyboard_post_init_autocorrect_kb(void);

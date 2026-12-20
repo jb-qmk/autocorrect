@@ -52,7 +52,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--data', type=Path)
     args = parser.parse_args()
-    alphabet = Alphabet(ROOT / 'tools/pl_programmers.json')
+    alphabet = Alphabet(ROOT / 'tools/polish.json')
     with tempfile.TemporaryDirectory() as tmp:
         so = Path(tmp) / 'dictionary.so'
         subprocess.run(['cc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-pedantic', '-shared', '-fPIC',

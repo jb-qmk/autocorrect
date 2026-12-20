@@ -257,23 +257,48 @@ suffix before allowing the separator to continue through QMK.
   new boundary.
 - A word that exceeds the configured maximum length is invalidated. Caps Word and host Caps Lock suspend correction. A
   separator entered inside the word does not trigger a replacement.
+- While the word is invalidated, Backspace, Delete, Left and Right do not resume tracking, because the text around the
+  cursor is unknown. Tracking resumes at the next separator or other boundary key.
+- Keys may overlap. The modifiers of a still-held `ALGR(x)` or `S(x)` keycode are not applied to the next key, just as
+  the host does not see them.
 - The module preserves modifier state across a correction, including One Shot modifiers.
 
-The keyboard sees key events, not the contents of the host's document. External mouse navigation, host-side auto-repeat
-and text inserted outside the observed QMK pipeline can make the tracked word differ from the document. The permissive
-boundary heuristic is intentional; a boundary is not proof of the actual cursor position. Custom integrations can use
-the hooks described below.
+The keyboard sees key events, not the contents of the host's document. External mouse navigation and text inserted
+outside the observed QMK pipeline can make the tracked word differ from the document. The permissive boundary heuristic
+is intentional; a boundary is not proof of the actual cursor position. Custom integrations can use the hooks described
+below.
+
+### Held keys and host auto-repeat
+
+The host repeats a held key, and the keyboard cannot see those repeats. A key held longer than
+`AUTOREPEAT_SUSPECTED_AFTER_MS` is therefore assumed to be repeating:
+
+- a held letter, Backspace, Delete, Left or Right invalidates the tracked word until the next boundary;
+- a held separator only cancels a pending undo, since the cursor still follows a separator.
+
+Modifier and layer-switch keys can be held for any length of time. The default is 200 ms. Set it below the shortest
+key-repeat delay used on your hosts, in the `config.h` of your keymap or userspace; the shortest Windows setting is
+about 250 ms.
+
+```c
+#define AUTOREPEAT_SUSPECTED_AFTER_MS 200
+```
+
+A key released between the threshold and the actual repeat delay costs at most the correction of that one word.
 
 ### Undo a correction
 
-Press Backspace immediately after a correction triggered by Space to restore the original word, including its
-capitalization and trailing space.
+Press Backspace immediately after a correction to restore the original word, including its capitalization and the
+separator that followed it.
 
-For example, `ąż` followed by Space becomes `aż `. Pressing Backspace restores `ąż `.
+For example, `ąż` followed by Space becomes `aż `. Pressing Backspace restores `ąż `. Likewise `ąż,` becomes `aż,` and
+Backspace restores `ąż,`.
 
-Modifier and transparent layer-switch keys do not invalidate undo. Any other keypress cancels it.
-Corrections triggered by Enter, Tab or other separators are not undoable, as the host application may perform
-additional editing operations in response to these keys.
+Modifier and transparent layer-switch keys do not invalidate undo. Any other keypress cancels it, and so does holding
+the separator long enough to auto-repeat.
+
+Corrections triggered by Enter or Tab are not undoable. Editors respond to these keys with edits of their own, such as
+indentation or an accepted completion, so a single Backspace does not take them back.
 
 ## Controls and API
 
@@ -309,7 +334,7 @@ void ac_track_letter(uint16_t keycode, bool shifted);
 bool ac_is_transparent_keycode(uint16_t keycode);
 ```
 
-`ac_observe_letter()` records a letter produced outside normal event processing, for example by a custom combo calling
+`ac_track_letter()` records a letter produced outside normal event processing, for example by a custom combo calling
 `tap_code()` or `tap_code16()`. It accepts a basic or AltGr-encoded letter keycode and its effective uppercase state. It
 does not send anything to the host. Call it once for each emitted letter, in output order, only if those letters are not
 already observed through the normal pipeline.
@@ -369,13 +394,13 @@ static void digraph(uint8_t first) {
 #ifndef NO_ACTION_ONESHOT
     effective |= get_oneshot_mods();
 #endif
-    ac_observe_letter(first, (effective & MOD_MASK_SHIFT) != 0);
+    ac_track_letter(first, (effective & MOD_MASK_SHIFT) != 0);
 #endif
     tap_code(first);
     del_mods(MOD_MASK_SHIFT);
     del_weak_mods(MOD_MASK_SHIFT);
 #ifdef COMMUNITY_MODULE_AUTOCORRECT_ENABLE
-    ac_observe_letter(KC_Z, false);
+    ac_track_letter(KC_Z, false);
 #endif
     tap_code(KC_Z);
     set_mods(mods);
@@ -418,16 +443,21 @@ accesses.
 
 ## Tests
 
-From the module root, the dictionary matcher can be tested on a PC with Python 3 and a C compiler:
+From the module root, the dictionary matcher and the runtime can be tested on a PC with Python 3 and a C compiler:
 
 ```sh
 python3 tests/test_dictionary.py
+python3 tests/test_runtime.py
 ```
 
-The repository also contains runtime tests with QMK API mocks in `tests/`. These model the resulting text, not actual
-USB or Bluetooth HID traffic. The runtime harness predates the mandatory dictionary include and EEPROM support and needs
-updating before it can be run against the current firmware implementation. Target firmware builds and hardware tests are
-separate.
+The runtime tests compile `autocorrect.c` against QMK API mocks in `tests/mock/` and a small built-in dictionary. The
+mock host models the resulting text, the modifiers of overlapping keys and key auto-repeat with a 250 ms delay; it does
+not model actual USB or Bluetooth HID traffic. The tests cover corrections, undo, overlapping keys, held keys and the
+stored on/off state. They also type random sequences with holds and rollover and require every correction to replace a
+typo that is really present in the host text.
+
+Both scripts accept `--data DIR` to replay real rules as well. The directory must contain the `seed*.txt` files and the
+full generated `typos.ahk`. Target firmware builds and hardware tests are separate.
 
 ## License
 

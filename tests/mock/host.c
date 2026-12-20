@@ -39,6 +39,19 @@ void clear_oneshot_mods(void) {
 }
 void send_keyboard_report(void) {
 }
+static uint8_t eeprom = 1;
+void eeconfig_update_autocorrect_datablock(const void* data, uint32_t offset, uint32_t size) {
+    (void)offset;
+    (void)size;
+    eeprom = *(const uint8_t*)data;
+}
+void eeconfig_read_autocorrect_datablock(void* data, uint32_t offset, uint32_t size) {
+    (void)offset;
+    (void)size;
+    *(uint8_t*)data = eeprom;
+}
+void keyboard_post_init_autocorrect_kb(void) {
+}
 led_t host_keyboard_led_state(void) {
     return (led_t){caps};
 }
@@ -59,6 +72,17 @@ bool ac_is_transparent_keycode(uint16_t keycode) {
 uint8_t extract_mod_bits(uint16_t code) {
     const uint8_t m = (code >> 8) & 0x1f;
     return (m & 0x10) ? (m & 0xf) << 4 : m;
+}
+
+static uint32_t now;
+static bool host_held;
+static uint16_t host_held_code;
+static uint32_t host_held_since, host_repeats;
+uint32_t timer_read32(void) {
+    return now;
+}
+uint32_t timer_elapsed32(uint32_t last) {
+    return now - last;
 }
 
 static void host_insert(uint8_t c) {
@@ -118,28 +142,78 @@ static void emit(uint16_t code) {
             host_insert((mods & MOD_MASK_SHIFT) ? 0x62 : 0x61);
             break;
         default:
-            host_insert(0x61);
+            host_insert(((mods & MOD_MASK_SHIFT) ? 0x40 : 0) | (code & 0x3f));
             break;
     }
 }
 
 void tap_code(uint8_t code) {
     ++correction_taps;
+    host_held = false;
     emit(code);
 }
 void tap_code16(uint16_t code) {
     ++correction_taps;
+    host_held = false;
     emit(code);
 }
-void mock_key(uint16_t code) {
-    keyrecord_t record = {.event.pressed = true, .tap.count = 1};
-    if (process_record_autocorrect(code, &record))
+// Host autorepeat: 250 ms delay, then one repeat per 33 ms, only for the key pressed last.
+void mock_advance(uint32_t ms) {
+    now += ms;
+    if (!host_held || now - host_held_since < 250)
+        return;
+    const uint32_t due = (now - host_held_since - 250) / 33 + 1;
+    for (; host_repeats < due; ++host_repeats)
+        emit(host_held_code);
+}
+size_t mock_cursor(void) {
+    return cursor;
+}
+static bool hold;
+void mock_hold(bool state) {
+    hold = state;
+}
+uint8_t mock_eeprom(void) {
+    return eeprom;
+}
+void mock_set_eeprom(uint8_t value) {
+    eeprom = value;
+}
+void mock_press(uint16_t code) {
+    keyrecord_t record = {.event.pressed = true, .event.key = {code & 0xff, code >> 8}, .tap.count = hold ? 0 : 1};
+    if (process_record_autocorrect(code, &record)) {
+        weak_mods = 0;
+        if (IS_QK_MOD_TAP(code) || IS_QK_LAYER_TAP(code)) {
+            if (!hold)
+                emit(code & 0xff);
+            return;
+        }
         emit(code);
-    record.event.pressed = false;
+        if (code != 0x7e40 && !IS_MODIFIER_KEYCODE(code) && !(code >= QK_LAYER_MOD && code <= QK_PERSISTENT_DEF_LAYER_MAX)) {
+            host_held = true;
+            host_held_code = code;
+            host_held_since = now;
+            host_repeats = 0;
+        }
+        if (IS_QK_MODS(code))
+            weak_mods |= extract_mod_bits(code);
+    }
+}
+void mock_release(uint16_t code) {
+    keyrecord_t record = {.event.pressed = false, .event.key = {code & 0xff, code >> 8}, .tap.count = 1};
     process_record_autocorrect(code, &record);
+    if (host_held && host_held_code == code)
+        host_held = false;
+    if (IS_QK_MODS(code))
+        weak_mods &= ~extract_mod_bits(code);
+}
+void mock_key(uint16_t code) {
+    mock_press(code);
+    mock_release(code);
 }
 void mock_combo_letter(uint16_t code, bool shifted) {
     ac_track_letter(code, shifted);
+    weak_mods = 0;
     emit(shifted ? S(code) : code);
 }
 void mock_caps_word(bool state) {
@@ -150,6 +224,7 @@ void mock_caps(bool state) {
 }
 void mock_reset(void) {
     real_mods = weak_mods = oneshot_mods = 0;
+    host_held = false;
     caps = caps_word = false;
     length = cursor = correction_taps = 0;
     ac_on();
