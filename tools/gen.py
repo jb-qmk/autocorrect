@@ -24,6 +24,9 @@ def setting(name, default):
     """The value from gen.toml in the working folder, else the default. A table is merged key by key."""
     SETTINGS.add(name)
     if isinstance(default, dict):
+        unknown = set(CONFIG.get(name, {})) - set(default)
+        if unknown:
+            raise SystemExit(f'{CONFIG_FILE}: unknown key(s) in [{name}]: {", ".join(sorted(unknown))}')
         return {**default, **CONFIG.get(name, {})}
     return CONFIG.get(name, default)
 
@@ -43,10 +46,10 @@ REPORT_SCALE = (0.125, 0.25, 0.5, 1, 2, None)
 PL_LETTERS = set('abcdefghijklmnoprstuwyz') | set(ALT)
 EN_LETTERS = set('abcdefghijklmnopqrstuvwxyz')
 
-# How likely one typo of each kind is, relative to one transposition. From real typos (calibrate.py): letter
-# kinds from GitHub commits and my own messages, RightAlt kinds from my own messages only (few samples).
-WEIGHT = setting('weight', {'swap': 1.0, 'miss': 1.3, 'extend': 2.5, 'drop': 2.5, 'strip': 1.0, 'shift': 0.8,
-                            'double': 0.2, 'insert': 0.03, 'subst': 0.04, 'vowel': 0.5})
+# How likely one typo of each kind is, relative to one transposition. Counted from real typos (calibrate.py).
+# The RightAlt kinds have few samples.
+WEIGHT = setting('weight', {'swap': 1.0, 'miss': 1.0, 'extend': 3.9, 'drop': 3.4, 'strip': 1.2, 'shift': 0.75,
+                            'double': 0.1, 'insert': 0.03, 'subst': 0.03, 'vowel': 0.6})
 # Letter mistakes never touch the first letter: the start of a word is typed deliberately.
 # RightAlt mistakes can happen anywhere.
 PROTECTED = 1

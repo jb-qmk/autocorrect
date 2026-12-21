@@ -20,6 +20,7 @@ SHIFT_KEY = 225
 SHIFTED = 0x0200
 RA_LAYER = 0x7e40
 ACX_OFF = 0x7d01
+AUTOREPEAT_SUSPECTED_AFTER_MS = 200
 EXAMPLES = [('jset', 'jest'), ('sie', 'się'), ('sąm', 'sam'), ('zą', 'ąż'), ('szet', 'szed')]
 
 
@@ -345,7 +346,7 @@ def exercise_autorepeat(host, alphabet):
     host.key(BACKSPACE)
     host.type(e('zą'))
     host.key(SPACE)
-    assert host.taps() == 0, host.text()
+    assert host.text().endswith(e('ąż') + b'\x60'), host.text()
     count += 1
 
     host.reset()
@@ -462,7 +463,10 @@ def is_letter(value):
 
 
 def fuzz(host, alphabet, max_hold, sequences=3000):
-    """Random typing with holds and rollover: every correction must replace a typo that is really on the host."""
+    """Random typing with holds and rollover: every correction must replace a typo that is really on the host.
+
+    Once a key has been held longer than the module assumes the host repeats it, tracking starts again from the next letter, so until
+    the next separator a correction may replace only the end of a longer word."""
     e = alphabet.encode
     typos = {bytes(e(typo)) for typo, _ in EXAMPLES}
     words = [typo for typo, _ in EXAMPLES] + ['jest', 'xjset', 'set', 'et']
@@ -473,9 +477,10 @@ def fuzz(host, alphabet, max_hold, sequences=3000):
         host.reset()
         pending = None
         pending_ms = 0
+        repeated = False
 
         def press(code):
-            nonlocal corrections, pending, pending_ms
+            nonlocal corrections, pending, pending_ms, repeated
             before, cursor, taps = host.text(), host.lib.mock_cursor(), host.taps()
             host.press(code)
             if host.taps() > taps:
@@ -484,12 +489,16 @@ def fuzz(host, alphabet, max_hold, sequences=3000):
                 while start and is_letter(before[start - 1]):
                     start -= 1
                 word = bytes(x & 0x7f for x in before[start:cursor])
-                assert word in typos and not (cursor < len(before) and is_letter(before[cursor])), (before, cursor)
+                assert not (cursor < len(before) and is_letter(before[cursor])), (before, cursor)
+                assert any(word.endswith(typo) for typo in typos) if repeated else word in typos, (before, cursor)
+            if code in separators:
+                repeated = False
             held = 0
             if pending is not None:
                 overlap = min(rng.choice([10, 60, 300]), max_hold - pending_ms)
                 host.advance(overlap)
                 held += overlap
+                repeated |= pending_ms + overlap > AUTOREPEAT_SUSPECTED_AFTER_MS
                 host.release(pending)
                 pending = None
             ms = rng.choice([20, 60, 120, 180, 220, 300, 450]) if rng.random() < 0.25 else rng.choice([30, 60, 90])
@@ -499,6 +508,7 @@ def fuzz(host, alphabet, max_hold, sequences=3000):
             if rng.random() < 0.25 and held < max_hold:
                 pending, pending_ms = code, held
             else:
+                repeated |= held > AUTOREPEAT_SUSPECTED_AFTER_MS
                 host.release(code)
                 host.advance(rng.choice([0, 20, 80]))
 

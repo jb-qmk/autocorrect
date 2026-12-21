@@ -1,7 +1,7 @@
 # Dictionary tools
 
-Scripts that prepare the dictionary compiled into the firmware. Python 3. `wordfreq` and `pyarrow` (`requirements.txt`) are
-needed only for the first run of `gen.py` and `calibrate.py`, see below; the rest uses the standard library.
+Scripts that prepare the dictionary compiled into the firmware. Python 3. `wordfreq` (`requirements.txt`) is needed
+only for the first run of `gen.py`; the rest uses the standard library.
 
 `compile_dictionary.py` needs only rule files you provide (see the [module README](../README.md)). The other scripts
 are an optional pipeline that produces such files. The generator is tuned for Polish and English; the compiler is not.
@@ -66,14 +66,9 @@ python3 $TOOLS/calibrate.py
 Prints how often each kind of mistake occurs in real typos, relative to a transposition. Copy the numbers by hand into
 `[weight]` in `gen.toml`. It is needed rarely, for example after adding many new `seed*.tsv` typos.
 
-The weights come from two sets of real typos:
-
-- `dict/pairs.tsv`: English typos that people corrected in GitHub commits (typo, correction, count), single words only.
-  For each pair the script finds the kind of mistake (`variants()` in `gen.py`) and counts it.
-- `seed*.tsv`: your own typos. Polish weights can come only from here.
-
-When `dict/pairs.tsv` is missing, the script builds it from `dict/train.parquet`, the
-[GitHub Typo Corpus](https://huggingface.co/datasets/chirunder/github_typo_corrections), which it downloads when missing.
+The weights are counted from your own typos in `seed*.tsv`, separately for each language: for every typo the script finds
+the kind of mistake (`variants()` in `gen.py`). The numbers are only as good as the number of typos of a given kind, so
+the rare kinds vary the most.
 
 ### 3. `gen.py`: generating the typos
 
@@ -121,7 +116,6 @@ English. `out/dictionary.tsv` lists what went in, in the order it was added. Wha
 
 | File                                   | Made by                        | Read by                                      |
 |----------------------------------------|--------------------------------|----------------------------------------------|
-| `dict/pairs.tsv`, `dict/train.parquet` | `calibrate.py`                | `calibrate.py`                               |
 | `own_<name>.txt`                       | `own_words.py`                 | `gen.py`                                     |
 | `stems_en.txt`                         | `own_words.py`, you            | `gen.py`, `own_words.py`                     |
 | `gen.toml`                             | you                            | `gen.py`                                     |

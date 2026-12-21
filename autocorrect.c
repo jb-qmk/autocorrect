@@ -441,11 +441,11 @@ static bool autorepeat_suspected(void) {
 }
 
 // Repeated separators leave the cursor at a word boundary, as the first one did. Any other repeated key
-// leaves unknown text before the cursor.
+// leaves unknown text around the cursor, so the next letter starts a new word.
 static void assume_autorepeat(void) {
     undo_disarm();
     if (!last_press.separator)
-        stop_tracking();
+        start_new_word();
     last_press_forget();
 }
 
