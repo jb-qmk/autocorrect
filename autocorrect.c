@@ -579,15 +579,12 @@ bool ac_is_enabled(void) {
     return enabled;
 }
 
-void ac_track_letter(uint16_t keycode, bool shifted) {
+void ac_track_key(uint16_t keycode, uint8_t mods) {
     if (!enabled)
         return;
+
     undo_disarm();
-    const letter_t letter = letter_of(keystroke(keycode, shifted ? MOD_BIT(KC_LSFT) : 0));
-    if (caps_active() || !is_letter(letter))
-        stop_tracking();
-    else
-        word_insert(letter);
+    track(keystroke(keycode, mods));
 }
 
 //----------------------- QMK hooks
