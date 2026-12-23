@@ -18,7 +18,7 @@ def console_path():
     return None
 
 
-def listen(path):
+def listen(path, out):
     dev = hid.device()
     dev.open_path(path)
     try:
@@ -34,7 +34,7 @@ def listen(path):
 
 
 def main():
-    name = sys.argv[1] if len(sys.argv) > 1 else f'key_timing_{datetime.date.today():%Y:%m:%d}.log'
+    name = sys.argv[1] if len(sys.argv) > 1 else f'key_timing_{datetime.date.today():%Y%m%d}.log'
     print(f'Logging to {name}')
     with open(name, 'a', encoding='utf-8', newline='\n') as out:
         while True:
