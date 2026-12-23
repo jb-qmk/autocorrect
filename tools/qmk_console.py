@@ -6,7 +6,7 @@ import time
 import hid
 
 USAGE_PAGE = 0xFF31
-USAGE = 0xFF31
+USAGE = 0x0074
 
 REPORT_SIZE = 64
 
