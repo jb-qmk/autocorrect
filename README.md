@@ -218,9 +218,9 @@ It is optional: the compiler only needs the rule files.
 | `--max-length N`        | Maximum typo length tracked by the runtime; default 16. The generated header carries this value.                  |
 | `--output FILE`         | Generated QMK C header.                                                                                           |
 | `--list FILE`           | TSV of the rules in the dictionary (typo, correction, kind of mistake), in the order they were added: manual rules first. |
-| `--ahk-dir DIR`         | Folder for the ranked rules left out of the dictionary, as AutoHotkey hotstrings.                                 |
+| `--rest-dir DIR`        | Folder for the ranked rules left out of the dictionary, as TSV.                                                   |
 
-At least one of `--output`, `--list` and `--ahk-dir` is required. Missing output folders are created.
+At least one of `--output`, `--list` and `--rest-dir` is required. Missing output folders are created.
 
 The compiler reports the selected rule count, manual/ranked breakdown, serialized size, unsupported ranked entries and
 the last selected rank in each ranked file. Unsupported or overlength manual entries cause an error; unsupported
@@ -228,9 +228,9 @@ ranked entries are skipped.
 
 ### Rules left out of the dictionary
 
-The ranked rules that did not fit into the firmware can be handed to a host tool. `--ahk-dir DIR` writes one AutoHotkey
-file per ranked file, named after it (`typos_pl.tsv` gives `typos_pl.ahk`), with plain `::typo::correction` hotstrings
-in the original order. Rules compiled into the dictionary, manual ones included, are not repeated there. A typo found
+The ranked rules that did not fit into the firmware can be handed to a host tool. `--rest-dir DIR` writes one TSV file
+per ranked file, named after it (`typos_pl.tsv` gives `typos_pl_rest.tsv`), with the same three columns in the original
+order. `tools/ahk2espanso.py` converts it to AutoHotkey hotstrings or an Espanso match file. Rules compiled into the dictionary, manual ones included, are not repeated there. A typo found
 in several ranked files is written to the first of them only.
 
 ```sh
@@ -241,7 +241,7 @@ python3 ./compile_dictionary.py \
     --ranked ../samples/typos_pl.tsv:4 \
     --ranked ../samples/typos_en.tsv:1 \
     --nwords 20 \
-    --ahk-dir ./out
+    --rest-dir ./out
 ```
 
 These files are optional; the firmware does not use them. Keep personal dictionary inputs and generated private

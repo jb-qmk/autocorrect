@@ -8,6 +8,8 @@ Run from the working folder (it holds the inputs and receives the output)
    '#' starts a comment.
 2. out/typos_pl.tsv, out/typos_en.tsv: typo, word, kind of mistake. Tab-separated, best ranked first.
 3. out/report.txt: which typos of the seed*.tsv files (made in real life) the output covers, at several sizes.
+4. real_pl.txt / real_en.txt: words that look like typos of other words. Kept by hand, see REAL_HEADER.
+   out/real_pl_new.txt, out/real_en_new.txt: the typos of the output that are words and are not listed there yet.
 """
 
 import collections
@@ -61,6 +63,16 @@ REAL_RATIO = setting('real_ratio', 0.02)
 REAL_RATIO_ALT = setting('real_ratio_alt', 0.15)
 # Or when the other language uses it at least this often (per billion words) and more than its own language.
 REAL_OTHER = setting('real_other', 300)
+
+# A typo of the output is offered for real_<lang>.txt when a spelling dictionary knows it and wordfreq counts it at
+# least this often (per billion words). Rarer ones stay typos without being offered.
+REAL_FLOOR = setting('real_floor', 300)
+REAL_HEADER = """\
+# Words that look like typos of other words, but are words: gen.py never makes a typo out of a word listed here.
+# One word per line. A number after it (uses per billion words) and a comment after a '#' are optional.
+# With '#' in front, the word stays a typo and gen.py does not offer it again.
+# gen.py offers the words it finds in out/real_{lang}_new.txt: move their lines here, with or without '#' in front.
+"""
 
 ROWS = ('qwertyuiop', 'asdfghjkl', 'zxcvbnm')
 NEAR = collections.defaultdict(set)
@@ -137,6 +149,24 @@ def load_stems():
 
 
 INFLECTED = {form for stem in load_stems()[0] for form in inflections(stem)}
+
+
+def load_real(lang):
+    """real_<lang>.txt, made when missing -> (words that are never typos, words kept as typos: '#' in front)"""
+    path = f'real_{lang}.txt'
+    if not os.path.exists(path):
+        open(path, 'w', encoding='utf-8').write(REAL_HEADER.format(lang=lang))
+    real, typos = set(), set()
+    for line in open(path, encoding='utf-8'):
+        line = line.strip()
+        p = line.lstrip('#').split('#', 1)[0].split()
+        if p and p[0].isalpha() and (len(p) == 1 or len(p) == 2 and p[1].isdigit()):
+            (typos if line.startswith('#') else real).add(p[0].lower())
+    return real, typos
+
+
+# A word is judged once, whichever of the two files lists it.
+REAL, REAL_TYPOS = (set().union(*sets) for sets in zip(*(load_real(lang) for lang in ('pl', 'en'))))
 OTHER = {'pl': 'en', 'en': 'pl'}
 LETTERS = {'pl': PL_LETTERS, 'en': EN_LETTERS}
 
@@ -213,7 +243,8 @@ def is_real_word(typo, lang, target_freq, kind):
     own = FREQ[lang].get(typo, 0)
     other = FREQ[OTHER[lang]].get(typo, 0)
     ratio = REAL_RATIO_ALT if kind in ALT_KINDS else REAL_RATIO
-    return own > ratio * target_freq or (other >= REAL_OTHER and other > own) or typo in INFLECTED
+    return (own > ratio * target_freq or (other >= REAL_OTHER and other > own) or typo in INFLECTED
+            or typo in REAL)
 
 
 def surviving_variants(w, lang):
@@ -299,11 +330,65 @@ def seeds(path):
     return out
 
 
+# Morfeusz knows archaic, dialect and rare forms too: as typos they are more likely than as words.
+RARE_FORMS = ('daw.', 'przest.', 'gwar.', 'hist.', 'rzad.')
+
+
+def polish_speller():
+    import morfeusz2
+    analyser = morfeusz2.Morfeusz()
+
+    def is_word(interpretation):
+        _, lemma, tag, _, qualifiers = interpretation
+        lemma = lemma.split(':')[0]
+        return (tag != 'ign' and not tag.startswith('brev') and lemma == lemma.lower()    # no names
+                and not any(rare in q for q in qualifiers for rare in RARE_FORMS))
+
+    def known(word):
+        # Morfeusz may cut a word into segments ("byłem": "był" + "em"): every segment has to be a word.
+        analyses = analyser.analyse(word)
+        reached = {0}
+        for start, end, interpretation in analyses:
+            if start in reached and is_word(interpretation):
+                reached.add(end)
+        return max(end for _, end, _ in analyses) in reached
+
+    return known
+
+
+def english_speller():
+    from spylls.hunspell import Dictionary
+    return Dictionary.from_files('en_US').lookup
+
+
+def offer_real(spellers, chosen):
+    """Writes out/real_<lang>_new.txt -> how many words each holds.
+
+    Both spellers check the typos of both languages ("cos" is a typo of the Polish "coś" and an English word).
+    A word of both languages is offered once, for the language that uses it more."""
+    offered = {lang: {} for lang in spellers}
+    for rows in chosen.values():
+        for _, typo, word, kind in rows:
+            if typo in REAL_TYPOS:
+                continue
+            homes = [(FREQ[lang].get(typo, 0), lang) for lang in spellers]
+            homes = [(freq, lang) for freq, lang in homes if freq >= REAL_FLOOR and spellers[lang](typo)]
+            if homes:
+                freq, lang = max(homes)
+                offered[lang][typo] = (freq, word, kind)
+    for lang, words in offered.items():
+        with open(f'out/real_{lang}_new.txt', 'w', encoding='utf-8') as out:
+            for typo, (freq, word, kind) in sorted(words.items(), key=lambda x: (-x[1][0], x[0])):
+                out.write(f'{typo}\t{freq}\t# -> {word} ({kind})\n')
+    return {lang: len(words) for lang, words in offered.items()}
+
+
 def size(lang, scale):
     return None if scale is None or TYPO_COUNT[lang] is None else int(TYPO_COUNT[lang] * scale)
 
 
 def main():
+    spellers = {'pl': polish_speller(), 'en': english_speller()}    # first: a missing package fails at once
     words = {lang: words_file(lang) for lang in ('pl', 'en')}
     every = {lang: typos_all(lang, words[lang]) for lang in ('pl', 'en')}
     # The same typo from both languages (e.g. "prbolem"): kept once if it means the same word, dropped otherwise.
@@ -320,7 +405,9 @@ def main():
             for _, t, w, kind in chosen[lang]:
                 out.write(f'{t}\t{w}\t{kind}\n')
 
-    report = []
+    offered = offer_real(spellers, chosen)
+    report = [f'typos that are words: {len(REAL)} listed in real_*.txt as words, {len(REAL_TYPOS)} as typos, '
+              + ', '.join(f'{n} new in out/real_{lang}_new.txt' for lang, n in offered.items())]
     for lang in ('pl', 'en'):
         rows = chosen[lang]
         kinds = collections.Counter(r[3] for r in rows)

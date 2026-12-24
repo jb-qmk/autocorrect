@@ -1,7 +1,8 @@
 # Dictionary tools
 
-Scripts that prepare the dictionary compiled into the firmware. Python 3. `wordfreq` (`requirements.txt`) is needed
-only for the first run of `gen.py`; the rest uses the standard library.
+Scripts that prepare the dictionary compiled into the firmware. Python 3. `gen.py` needs the packages in
+`requirements.txt`: `wordfreq` (first run only) and two offline spelling dictionaries, `morfeusz2` (Polish) and
+`spylls` (English). `ahk2espanso.py` needs `pyyaml`. The rest uses the standard library.
 
 `compile_dictionary.py` needs only rule files you provide (see the [module README](../README.md)). The other scripts
 are an optional pipeline that produces such files. The generator is tuned for Polish and English; the compiler is not.
@@ -76,8 +77,8 @@ the rare kinds vary the most.
 python3 $TOOLS/gen.py          # about 6 minutes
 ```
 
-Reads `own_*.txt`, `stems_en.txt`, `words_*.txt` and `seed*.tsv`, plus word frequencies from the `wordfreq` package
-(`pip install -r $TOOLS/requirements.txt`).
+Reads `own_*.txt`, `stems_en.txt`, `words_*.txt`, `real_*.txt` and `seed*.tsv`, plus word frequencies from the
+`wordfreq` package (`pip install -r $TOOLS/requirements.txt`).
 
 Creates:
 
@@ -85,12 +86,35 @@ Creates:
 - `out/report.txt`: how much of your `seed*.tsv` the output covers at several sizes, and why the rest is missing.
 - `words_pl.txt`, `words_en.txt`: the words to protect. Created only when missing; later `gen.py` only appends to them
   (when `word_count` grows). Edit them by hand: delete a line to drop a word, add a line to add one.
+- `out/real_pl_new.txt`, `out/real_en_new.txt`: typos of the output that are words (see below).
 
-By hand: read `out/report.txt`.
+By hand: read `out/report.txt`, go through `out/real_*_new.txt`.
+
+#### Typos that are words
+
+A typo of one word can be another word: `naprawę` is `naprawdę` with a letter missing, `vary` is `very` with the wrong
+vowel. Frequency alone does not tell them from typos, so you decide, in `real_pl.txt` and `real_en.txt`:
+
+```text
+naprawę	4365	# -> naprawdę (miss)
+#cos	11220	# -> coś (strip)
+```
+
+- A listed word is never a typo: `gen.py` makes no rule out of it, for any word of either language.
+- With `#` in front, the word stays a typo and is not offered again.
+- The number (uses per billion words) and the comment are optional.
+
+`gen.py` only reads these files (it creates them empty). After each run `out/real_pl_new.txt` and
+`out/real_en_new.txt` list, most frequent first, the typos of `out/typos_*.tsv` that an offline spelling dictionary
+knows (Morfeusz for Polish, Hunspell `en_US` for English), that are used at least `real_floor` times per billion words
+and that neither file lists yet. Until you move a line, the word stays a typo. Both dictionaries check the typos of
+both languages: `cos`, a typo of the Polish `coś`, is offered in `out/real_en_new.txt`. A word of both languages is
+offered once, for the language that uses it more.
 
 Settings are optional, in `gen.toml` in the working folder; what is missing keeps the default from `gen.py`:
 `word_count` (how many words are protected), `typo_count` (size of the output), `[weight]` (how likely each kind of
-mistake is), `real_ratio`, `real_ratio_alt` and `real_other` (what counts as a real word rather than a typo),
+mistake is), `real_ratio`, `real_ratio_alt` and `real_other` (what counts as a real word rather than a typo), `real_floor` (how
+frequent a word has to be to get into `out/real_*_new.txt`),
 `own_boost` and `own_known` (your vocabulary). A misspelled key is an error. The Polish inflection of English words
 (`ENDINGS`) is in `gen.py`.
 
@@ -104,12 +128,12 @@ python3 $TOOLS/compile_dictionary.py \
     --max-length 20 \
     --output /path/to/userspace/users/<name>/private/autocorrect_dictionary.h \
     --list out/dictionary.tsv \
-    --ahk-dir out
+    --rest-dir out
 ```
 
 All `seed*.tsv` rules go in, followed by as many of `out/typos_*.tsv` as fit the budget, four Polish rules to one
 English. `out/dictionary.tsv` lists what went in, in the order it was added. What did not fit is written to
-`out/typos_pl.ahk` and `out/typos_en.ahk`. See the
+`out/typos_pl_rest.tsv` and `out/typos_en_rest.tsv`. See the
 [module README](../README.md#compiler-options) for all options.
 
 ## Files in the working folder
@@ -121,9 +145,11 @@ English. `out/dictionary.tsv` lists what went in, in the order it was added. Wha
 | `gen.toml`                             | you                            | `gen.py`                                     |
 | `seed*.tsv`                            | you                            | `compile_dictionary.py`, `gen.py`, `calibrate.py` |
 | `words_pl.txt`, `words_en.txt`         | `gen.py`, you                  | `gen.py`                                     |
+| `real_pl.txt`, `real_en.txt`           | you                            | `gen.py`                                     |
+| `out/real_{pl,en}_new.txt`             | `gen.py`                       | you                                          |
 | `out/typos_{pl,en}.tsv`, `out/report.txt` | `gen.py`                    | `compile_dictionary.py` (typos)              |
 | `out/own_candidates.tsv`               | `own_words.py`                 | you                                          |
-| `out/typos_{pl,en}.ahk`                | `compile_dictionary.py`        | optional, a host tool                        |
+| `out/typos_{pl,en}_rest.tsv`           | `compile_dictionary.py`        | optional, `ahk2espanso.py`                   |
 
 ## Format of the rule files
 

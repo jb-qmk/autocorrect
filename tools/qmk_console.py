@@ -88,10 +88,6 @@ def listen(device, out):
             payload = bytes(data).rstrip(b"\0").decode("ascii", "replace")
             out.write(payload)
             out.flush()
-
-            out.write(payload)
-            out.flush()
-
             sys.stdout.write(payload)
             sys.stdout.flush()
 

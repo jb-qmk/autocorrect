@@ -1,2 +1,4 @@
 wordfreq
+morfeusz2
+spylls
 pyyaml

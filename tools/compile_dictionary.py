@@ -197,10 +197,10 @@ def left_out(rows, corrected):
     return list(rules.items())
 
 
-def write_ahk(path, rules):
-    with Path(path).open('w', encoding='utf-8-sig', newline='\n') as out:
+def write_tsv(path, rules, kinds):
+    with Path(path).open('w', encoding='utf-8', newline='\n') as out:
         for typo, correction in rules:
-            out.write(f'::{typo}::{correction}\n')
+            out.write(f'{typo}\t{correction}\t{kinds.get((typo, correction), "manual")}\n')
 
 
 def write_header(path, blob, max_length):
@@ -239,11 +239,11 @@ def main():
     parser.add_argument('--nwords', type=int, help='Maximum total number of rules, including manual rules')
     parser.add_argument('--output', type=Path, help='QMK dictionary header')
     parser.add_argument('--list', type=Path, help='TSV of the rules in the dictionary, in the order they were added')
-    parser.add_argument('--ahk-dir', type=Path,
-                        help='Folder for the ranked rules left out of the dictionary, one AutoHotkey file per ranked '
+    parser.add_argument('--rest-dir', type=Path,
+                        help='Folder for the ranked rules left out of the dictionary, one <name>_rest.tsv per ranked '
                              'file')
     args = parser.parse_args()
-    if not (args.output or args.ahk_dir or args.list):
+    if not (args.output or args.rest_dir or args.list):
         parser.error('At least one output is required')
     if args.nwords is not None and args.nwords < 0:
         parser.error('Invalid rule count limit')
@@ -270,26 +270,23 @@ def main():
     if args.output:
         args.output.parent.mkdir(parents=True, exist_ok=True)
         write_header(args.output, blob, args.max_length)
+    kinds = {}
+    for path in args.manual + [path for path, _ in args.ranked]:
+        for typo, correction, kind in read_rules(path):
+            kinds.setdefault((typo, correction), kind)
     if args.list:
-        kinds = {}
-        for path in args.manual + [path for path, _ in args.ranked]:
-            for typo, correction, kind in read_rules(path):
-                kinds.setdefault((typo, correction), kind)
         args.list.parent.mkdir(parents=True, exist_ok=True)
-        with args.list.open('w', encoding='utf-8', newline='\n') as out:
-            for typo, correction in rules:
-                typo, correction = alphabet.decode(typo), alphabet.decode(correction)
-                out.write(f'{typo}\t{correction}\t{kinds.get((typo, correction), "manual")}\n')
+        write_tsv(args.list, [(alphabet.decode(typo), alphabet.decode(correction)) for typo, correction in rules], kinds)
     print(f'{len(rules)} rules ({len(manual)} manual, {len(rules)-len(manual)} ranked), {len(blob)} bytes, {skipped} unsupported ranked rules')
     print_ranked_tail([(alphabet.decode(t), alphabet.decode(w)) for t, w in rules[len(manual):]], origin, sources)
 
-    if args.ahk_dir:
-        args.ahk_dir.mkdir(parents=True, exist_ok=True)
+    if args.rest_dir:
+        args.rest_dir.mkdir(parents=True, exist_ok=True)
         corrected = {alphabet.decode(typo) for typo, _ in rules}
         for path, _, rows in sources:
-            target = args.ahk_dir / (path.stem + '.ahk')
+            target = args.rest_dir / (path.stem + '_rest.tsv')
             rest = left_out(rows, corrected)
-            write_ahk(target, rest)
+            write_tsv(target, rest, kinds)
             print(f'  {target.name}: {len(rest)} rules left out of the dictionary')
 
 
