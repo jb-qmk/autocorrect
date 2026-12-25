@@ -45,7 +45,7 @@ STEMS_HEADER = """\
 # own_words.py never lists it as a candidate.
 # Syntax: one word per line. From a '#' after the word on, the line is only a comment:
 # own_words.py writes there the form it found.
-# The forms are made from ENDINGS in gen.py, so list the word once, not its forms.
+# The forms are made from POLISH_ENDINGS in gen.py, so list the word once, not its forms.
 # To turn a word off, comment it out with '#' in front. own_words.py then does not add it again.
 """
 
@@ -108,45 +108,45 @@ def edits(t):
         for c in LETTERS:
             out.setdefault(t[:i] + c + t[i:], 'miss')
             out.setdefault(t[:i] + c + t[i + 1:], 'subst')
-    pos = [i for i, c in enumerate(t) if c in gen.ALT or c in gen.BACK]
+    pos = [i for i, c in enumerate(t) if c in gen.RALT_LETTER_TO_KEY or c in gen.KEY_TO_RALT_LETTER]
     for i in pos:
         for j in [None] + pos:
             s = list(t)
             for k in {i, j} - {None}:
-                s[k] = gen.ALT.get(s[k]) or gen.BACK[s[k]]
+                s[k] = gen.RALT_LETTER_TO_KEY.get(s[k]) or gen.KEY_TO_RALT_LETTER[s[k]]
             out.setdefault(''.join(s), 'alt')
     out.pop(t, None)
     return out
 
 
 def known(t):
-    return gen.FREQ['pl'].get(t, 0) >= 10 or gen.FREQ['en'].get(t, 0) >= 30 or t in gen.INFLECTED
+    return gen.FREQUENCY['pl'].get(t, 0) >= 10 or gen.FREQUENCY['en'].get(t, 0) >= 30 or t in gen.INFLECTED_FORMS
 
 
 def add_stems(counts):
     """Appends to stems_en.txt the English words that my unknown words are Polish forms of."""
-    skip = {s for stems in gen.load_stems() for s in stems}
+    skip = {s for stems in gen.read_stems() for s in stems}
     stem_of = {}
-    for s, f in gen.FREQ['en'].items():
-        if f >= STEM_MIN and len(s) >= 3 and s not in skip and f > gen.FREQ['pl'].get(s, 0):
+    for s, f in gen.FREQUENCY['en'].items():
+        if f >= STEM_MIN and len(s) >= 3 and s not in skip and f > gen.FREQUENCY['pl'].get(s, 0):
             # No bare -e: "moste", "chenge" are typos far more often than plurals.
-            for form in gen.inflections(s) - {s + 'e'}:
-                if f > gen.FREQ['en'].get(stem_of.get(form), 0):
+            for form in gen.make_polish_forms(s) - {s + 'e'}:
+                if f > gen.FREQUENCY['en'].get(stem_of.get(form), 0):
                     stem_of[form] = s
     new = {}
     for t, n in counts.most_common():
         if not known(t) and t in stem_of:
             new.setdefault(stem_of[t], t)
     if new:
-        header = '' if os.path.exists(gen.STEMS) else STEMS_HEADER
-        with open(gen.STEMS, 'a', encoding='utf-8') as out:
+        header = '' if os.path.exists(gen.STEMS_FILE) else STEMS_HEADER
+        with open(gen.STEMS_FILE, 'a', encoding='utf-8') as out:
             out.write(header + ''.join(f'{s}\t# {t}\n' for s, t in new.items()))
-        gen.INFLECTED.update(form for s in new for form in gen.inflections(s))
+        gen.INFLECTED_FORMS.update(form for s in new for form in gen.make_polish_forms(s))
     return new
 
 
 def save_counts(path, counts):
-    for w, n in gen.load_dict(path).items() if os.path.exists(path) else ():
+    for w, n in gen.read_counts(path).items() if os.path.exists(path) else ():
         counts[w] = max(counts[w], n)
     with open(path, 'w', encoding='utf-8') as out:
         for w, n in counts.most_common():
@@ -157,7 +157,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--source', choices=SOURCES, default='claude')
     parser.add_argument('--path', help='Folder with the source data; default depends on the source')
-    parser.add_argument('--name', required=True, help='Identifies the source; its counts go to own_<name>.txt')
+    parser.add_argument('--name', required=True, help='Identifies the source; its counts are written to own_<name>.txt')
     args = parser.parse_args()
     read, default_path = SOURCES[args.source]
     if not (args.path or default_path):
@@ -171,7 +171,7 @@ def main():
     for t, n in counts.items():
         if len(t) < 3 or known(t):
             continue
-        guesses = [(gen.FREQ[lang].get(c, 0), c, kind, lang) for c, kind in edits(t).items() for lang in ('pl', 'en')]
+        guesses = [(gen.FREQUENCY[lang].get(c, 0), c, kind, lang) for c, kind in edits(t).items() for lang in ('pl', 'en')]
         f, c, kind, lang = max(guesses)
         if f >= 300:
             found.append((n, t, c, kind, lang, round(math.log10(f), 1)))
@@ -181,7 +181,7 @@ def main():
             out.write('\t'.join(map(str, r)) + '\n')
     print(f'{sum(counts.values())} words typed, {len(counts)} different, {len(found)} typo candidates')
     if stems:
-        print(f'{len(stems)} new in {gen.STEMS}, check them: ' + ', '.join(f'{s} ({t})' for s, t in stems.items()))
+        print(f'{len(stems)} new in {gen.STEMS_FILE}, check them: ' + ', '.join(f'{s} ({t})' for s, t in stems.items()))
 
 
 if __name__ == '__main__':

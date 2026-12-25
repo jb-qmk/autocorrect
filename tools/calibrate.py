@@ -14,7 +14,7 @@ def stats(name, typos):
     """typos: (typo, word, language). One line per kind of mistake: its share of the typos, its weight."""
     seen, offered = collections.Counter(), collections.Counter()
     for t, c, lang in typos:
-        v = gen.variants(c, gen.LETTERS[lang])
+        v = gen.make_typos(c, gen.ALPHABET[lang])
         seen[v.get(t, '-')] += 1
         for k in v.values():
             offered[k] += 1
@@ -25,7 +25,7 @@ def stats(name, typos):
 
 
 def main():
-    typos = {lang: [(t, c, lang) for f in gen.seed_files(lang) for t, c in gen.seeds(f)] for lang in ('en', 'pl')}
+    typos = {lang: [(t, c, lang) for f in gen.find_seed_files(lang) for t, c in gen.read_seeds(f)] for lang in ('en', 'pl')}
     for lang in typos:
         stats(f'seed {lang}', typos[lang])
     stats('seed en + pl (the weights are shared by both languages)', typos['en'] + typos['pl'])

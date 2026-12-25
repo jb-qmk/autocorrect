@@ -1,453 +1,773 @@
 #!/usr/bin/env python3
-"""Typo list generator for Polish (Programmer's layout, RightAlt letters) and English.
+"""Makes lists of probable typos for Polish (Programmer's layout, letters typed with RightAlt) and English.
 
-Run from the working folder (it holds the inputs and receives the output)
+Run it from the working folder: every file below is read from and written to the current directory.
 
-1. words_pl.txt / words_en.txt: the words to protect, picked from dict/*_wordfreq.txt (made from the wordfreq package when missing). gen.py only appends to them
-   (when WORD_COUNT grows), so they can be edited by hand: delete a line to drop a word, add a line to add one,
-   '#' starts a comment.
-2. out/typos_pl.tsv, out/typos_en.tsv: typo, word, kind of mistake. Tab-separated, best ranked first.
-3. out/report.txt: which typos of the seed*.tsv files (made in real life) the output covers, at several sizes.
-4. real_pl.txt / real_en.txt: words that look like typos of other words. Kept by hand, see REAL_HEADER.
-   out/real_pl_new.txt, out/real_en_new.txt: the typos of the output that are words and are not listed there yet.
+Reads:
+    gen.toml                  settings, see the "Settings" section below
+    dict/<lang>_wordfreq.txt  how often each word is used (exported from the wordfreq package when missing)
+    own_<name>.txt            how many times I used each word (made by own_words.py)
+    words_<lang>.txt          the words for which typos are generated
+    stems_en.txt              English words I inflect the Polish way: their Polish forms are never typos
+    real_<lang>.txt           words that look like typos of other words: they are never typos
+    seed*_<lang>.tsv          typos made in real life, used only to check the result (out/report.txt)
+
+Writes:
+    out/typos_<lang>.tsv      typo, word, kind of mistake; the most probable typo first
+    out/real_<lang>_new.txt   typos of the output that are words; to be moved by hand to real_<lang>.txt
+    out/report.txt            how many of the seed typos the output holds, and why the others are missing
+    words_<lang>.txt          created when missing, appended to when the setting word_count grows
+    real_<lang>.txt           created when missing, with a header only
+
+How it works, for each language:
+    1. Every word gets every typo this script can make (MISTAKES).
+    2. A typo that is a word itself is dropped (is_real_word).
+    3. A typo gets a score: frequency of its word * weight of the kind of mistake.
+    4. A typo that can be made from two words with similar scores is dropped: correcting it would be a guess.
+    5. The typos with the highest scores are written out.
+
+Word lists (words_<lang>.txt, real_<lang>.txt, stems_en.txt) share one format, see read_word_list.
 """
 
 import collections
 import glob
 import os
+import re
 import tomllib
+from typing import NamedTuple
 
-CONFIG_FILE = 'gen.toml'
-CONFIG = tomllib.load(open(CONFIG_FILE, 'rb')) if os.path.exists(CONFIG_FILE) else {}
-SETTINGS = set()
+LANGUAGES = ('pl', 'en')
+OTHER_LANGUAGE = {'pl': 'en', 'en': 'pl'}
 
-
-def setting(name, default):
-    """The value from gen.toml in the working folder, else the default. A table is merged key by key."""
-    SETTINGS.add(name)
-    if isinstance(default, dict):
-        unknown = set(CONFIG.get(name, {})) - set(default)
-        if unknown:
-            raise SystemExit(f'{CONFIG_FILE}: unknown key(s) in [{name}]: {", ".join(sorted(unknown))}')
-        return {**default, **CONFIG.get(name, {})}
-    return CONFIG.get(name, default)
+STEMS_FILE = 'stems_en.txt'
+OUTPUT_FOLDER = 'out'
+FREQUENCY_FOLDER = 'dict'
 
 
-ALT = {'ą': 'a', 'ć': 'c', 'ę': 'e', 'ł': 'l', 'ń': 'n', 'ó': 'o', 'ś': 's', 'ż': 'z', 'ź': 'x'}
-BACK = {v: k for k, v in ALT.items()}
-ALTABLE = set(ALT.values())
+# ---- Settings ----------------------------------------------------------------------------------
+# Every setting has a default here and can be changed in gen.toml, under the name given to read_setting.
+# "Frequency" always means: how many times a word occurs in a billion words of text, according to wordfreq.
 
-MIN_LEN, MAX_LEN = 2, 16
-# Shorter words get only RightAlt mistakes: "sie", "żę". A letter mistake in them would hit another word.
-LETTER_MIN_LEN = 4
-WORD_COUNT = setting('word_count', {'pl': 60000, 'en': 20000})
-# Size of out/typos_<lang>.tsv. None: every typo of every word.
-TYPO_COUNT = setting('typo_count', {'pl': 32000, 'en': 8000})
-# Sizes compared in the report, as a fraction of TYPO_COUNT.
-REPORT_SCALE = (0.125, 0.25, 0.5, 1, 2, None)
-PL_LETTERS = set('abcdefghijklmnoprstuwyz') | set(ALT)
-EN_LETTERS = set('abcdefghijklmnopqrstuvwxyz')
-
-# How likely one typo of each kind is, relative to one transposition. Counted from real typos (calibrate.py).
-# The RightAlt kinds have few samples.
-WEIGHT = setting('weight', {'swap': 1.0, 'miss': 1.0, 'extend': 3.9, 'drop': 3.4, 'strip': 1.2, 'shift': 0.75,
-                            'double': 0.1, 'insert': 0.03, 'subst': 0.03, 'vowel': 0.6})
-# Letter mistakes never touch the first letter: the start of a word is typed deliberately.
-# RightAlt mistakes can happen anywhere.
-PROTECTED = 1
-ALT_KINDS = {'strip', 'drop', 'shift', 'extend'}
-
-# A typo is a real word when its own language uses it at least this often relative to the target.
-# Polish web text is full of words typed without RightAlt ("moze"), so those forms get more room.
-REAL_RATIO = setting('real_ratio', 0.02)
-REAL_RATIO_ALT = setting('real_ratio_alt', 0.15)
-# Or when the other language uses it at least this often (per billion words) and more than its own language.
-REAL_OTHER = setting('real_other', 300)
-
-# A typo of the output is offered for real_<lang>.txt when a spelling dictionary knows it and wordfreq counts it at
-# least this often (per billion words). Rarer ones stay typos without being offered.
-REAL_FLOOR = setting('real_floor', 300)
-REAL_HEADER = """\
-# Words that look like typos of other words, but are words: gen.py never makes a typo out of a word listed here.
-# One word per line. A number after it (uses per billion words) and a comment after a '#' are optional.
-# With '#' in front, the word stays a typo and gen.py does not offer it again.
-# gen.py offers the words it finds in out/real_{lang}_new.txt: move their lines here, with or without '#' in front.
-"""
-
-ROWS = ('qwertyuiop', 'asdfghjkl', 'zxcvbnm')
-NEAR = collections.defaultdict(set)
-for r, row in enumerate(ROWS):
-    for i, c in enumerate(row):
-        for rr, ii in ((r, i - 1), (r, i + 1), (r - 1, i), (r - 1, i + 1), (r + 1, i - 1), (r + 1, i)):
-            if 0 <= rr < len(ROWS) and 0 <= ii < len(ROWS[rr]):
-                NEAR[c].add(ROWS[rr][ii])
+SETTINGS_FILE = 'gen.toml'
+SETTINGS = tomllib.load(open(SETTINGS_FILE, 'rb')) if os.path.exists(SETTINGS_FILE) else {}
+KNOWN_SETTINGS = set()
 
 
-def load_dict(path):
-    freq = {}
+def read_setting(name, default):
+    """The value of the setting in gen.toml, or the default when gen.toml does not have it.
+
+    When the default is a table (word_count, weight), gen.toml may give only some of its keys.
+    """
+    KNOWN_SETTINGS.add(name)
+    value = SETTINGS.get(name, default)
+    if not isinstance(default, dict):
+        return value
+    unknown_keys = set(value) - set(default)
+    if unknown_keys:
+        raise SystemExit(f'{SETTINGS_FILE}: unknown key(s) in [{name}]: {", ".join(sorted(unknown_keys))}')
+    return {**default, **value}
+
+
+# For how many of the most frequent words of a language typos are generated.
+WORD_COUNT = read_setting('word_count', {'pl': 60000, 'en': 20000})
+
+# How many typos out/typos_<lang>.tsv holds.
+TYPO_COUNT = read_setting('typo_count', {'pl': 32000, 'en': 8000})
+
+# How probable one typo of each kind is, compared with swapping two neighbouring letters (swap = 1).
+# The numbers come from calibrate.py, which counts them from the seed*.tsv files.
+WEIGHT = read_setting('weight', {'swap': 1.0, 'miss': 1.0, 'extend': 3.9, 'drop': 3.4, 'strip': 1.2, 'shift': 0.75,
+                                 'double': 0.1, 'insert': 0.03, 'subst': 0.03, 'vowel': 0.6})
+
+# Typos are generated only for words of this length.
+MIN_WORD_LENGTH = read_setting('min_word_length', 2)
+MAX_WORD_LENGTH = read_setting('max_word_length', 16)
+
+# In a shorter word only RightAlt mistakes are made ("sie", "żę"): a letter mistake in a short word makes another word.
+LETTER_MISTAKE_MIN_LENGTH = read_setting('letter_mistake_min_length', 4)
+
+# In a shorter word no letter is left out.
+MISSING_LETTER_MIN_LENGTH = read_setting('missing_letter_min_length', 5)
+
+# A letter mistake is never made in this many letters at the start of a word: the start is typed with attention.
+# RightAlt mistakes happen anywhere.
+PROTECTED_FIRST_LETTERS = read_setting('protected_first_letters', 1)
+
+# A typo is a real word, and is not corrected, when its frequency is more than this part of the frequency of the word
+# it would be corrected to. 0.02: "form" is not corrected, because it is used more than 2% as often as "from".
+REAL_WORD_RATIO = read_setting('real_word_ratio', 0.02)
+
+# The same for RightAlt mistakes. Polish text on the web is full of words typed without RightAlt, so those forms
+# are allowed a higher ratio: "moze" is used 4% as often as "może" and is still a typo.
+REAL_WORD_RATIO_RALT = read_setting('real_word_ratio_ralt', 0.15)
+
+# A typo is a word of the other language, and is not corrected, when the other language uses it at least this often
+# and more often than its own language does. "jets", a typo of the Polish "jest", is an English word.
+REAL_WORD_OTHER_LANGUAGE = read_setting('real_word_other_language', 300)
+
+# A typo of the output that a spelling dictionary knows is written to out/real_<lang>_new.txt when its frequency is at
+# least this. Rarer ones stay typos and are not listed.
+REVIEW_MIN_FREQUENCY = read_setting('review_min_frequency', 300)
+
+# A typo that can be made from two words is kept only when the better score is this many times the other one.
+AMBIGUITY_MARGIN = read_setting('ambiguity_margin', 10)
+
+# Every use of a word in own_<name>.txt adds this much to its frequency...
+OWN_WORD_BONUS = read_setting('own_word_bonus', 10000)
+# ...but only when the word already has at least this frequency: my typos are in own_<name>.txt too.
+OWN_WORD_MIN_FREQUENCY = read_setting('own_word_min_frequency', 100)
+
+# The report counts the seed typos found in a list of typo_count * each of these sizes, and in the whole list.
+REPORT_SCALES = read_setting('report_scales', [0.125, 0.25, 0.5, 1, 2])
+
+UNKNOWN_SETTINGS = set(SETTINGS) - KNOWN_SETTINGS
+if UNKNOWN_SETTINGS:
+    raise SystemExit(f'{SETTINGS_FILE}: unknown setting(s): {", ".join(sorted(UNKNOWN_SETTINGS))}')
+
+
+# ---- Keyboard ----------------------------------------------------------------------------------
+
+# Polish Programmer's layout: the Polish letter and the key that types it together with RightAlt.
+RALT_LETTER_TO_KEY = {'ą': 'a', 'ć': 'c', 'ę': 'e', 'ł': 'l', 'ń': 'n', 'ó': 'o', 'ś': 's', 'ż': 'z', 'ź': 'x'}
+KEY_TO_RALT_LETTER = {key: letter for letter, key in RALT_LETTER_TO_KEY.items()}
+
+# The letters a word of the language may have. A word with another letter gets no typos.
+ALPHABET = {'pl': set('abcdefghijklmnoprstuwyz') | set(RALT_LETTER_TO_KEY),
+            'en': set('abcdefghijklmnopqrstuvwxyz')}
+
+KEY_ROWS = ('qwertyuiop', 'asdfghjkl', 'zxcvbnm')
+
+
+def find_neighbour_keys():
+    """{key: the keys that touch it}. Each row is shifted half a key to the right of the row above."""
+    neighbours = {}
+    for row_index, row in enumerate(KEY_ROWS):
+        for column, key in enumerate(row):
+            touching = [(row_index, column - 1), (row_index, column + 1),
+                        (row_index - 1, column), (row_index - 1, column + 1),
+                        (row_index + 1, column - 1), (row_index + 1, column)]
+            neighbours[key] = {KEY_ROWS[r][c] for r, c in touching
+                               if 0 <= r < len(KEY_ROWS) and 0 <= c < len(KEY_ROWS[r])}
+    return neighbours
+
+
+NEIGHBOUR_KEYS = find_neighbour_keys()
+
+
+class Key(NamedTuple):
+    """One key press. 'ą' is Key('a', True)."""
+    letter: str
+    ralt: bool
+
+
+def split_into_keys(word):
+    return [Key(RALT_LETTER_TO_KEY[letter], True) if letter in RALT_LETTER_TO_KEY else Key(letter, False)
+            for letter in word]
+
+
+def join_keys(keys):
+    return ''.join(KEY_TO_RALT_LETTER[key.letter] if key.ralt and key.letter in KEY_TO_RALT_LETTER else key.letter
+                   for key in keys)
+
+
+# ---- Reading files -----------------------------------------------------------------------------
+
+WORD_LINE = re.compile(r"""
+    (?P<switched_off> \# )? \s*     # '#' in front switches the word off; spaces after it are allowed
+    (?P<word> [^\W\d_]+ )           # the word: letters only
+    (?: \s+ \d+ )?                  # optional number: the frequency of the word. Read by people only
+    \s* (?: \# .* )?                # optional comment
+""", re.VERBOSE)
+
+
+def read_word_list(path):
+    """A file with one word per line -> (words, words switched off). Lower case, in the order of the file.
+
+    Format of a line, columns separated by any spaces or tabs:
+
+        word                        the word
+        word 1234                   a number may follow the word
+        word 1234  # comment        a comment may end the line
+        #word 1234 # comment        '#' in front switches the word off
+        # word                      the same
+        # Any other text            a comment; so is an empty line
+
+    What "switched off" means depends on the file, see where it is read.
+    A line that is neither a word nor a comment is an error.
+    """
+    words, switched_off = [], []
+    for line_number, line in enumerate(open(path, encoding='utf-8'), 1):
+        line = line.strip()
+        match = WORD_LINE.fullmatch(line)
+        if match:
+            (switched_off if match['switched_off'] else words).append(match['word'].lower())
+        elif line and not line.startswith('#'):
+            raise SystemExit(f'{path}:{line_number}: expected a word, then optionally a number and a # comment: '
+                             f'{line!r}')
+    return words, switched_off
+
+
+def read_counts(path):
+    """A file of "word number" lines -> {word: number}. Other lines are skipped."""
+    counts = {}
     for line in open(path, encoding='utf-8'):
-        p = line.split()
-        if len(p) == 2:
-            freq[p[0]] = int(p[1])
-    return freq
+        columns = line.split()
+        if len(columns) == 2:
+            counts[columns[0]] = int(columns[1])
+    return counts
 
 
-# Each use of a word in my own messages (own_<name>.txt, counted by own_words.py) adds this much frequency.
-# Only for words already known: my typos are in there too.
-OWN_BOOST = setting('own_boost', 10000)
-OWN_KNOWN = setting('own_known', 100)
+def find_seed_files(lang):
+    return sorted(name for name in os.listdir('.') if name.startswith('seed') and name.endswith(f'_{lang}.tsv'))
 
-if set(CONFIG) - SETTINGS:
-    raise SystemExit(f'{CONFIG_FILE}: unknown setting(s): {", ".join(sorted(set(CONFIG) - SETTINGS))}')
 
-def wordfreq_file(lang):
-    """dict/<lang>_wordfreq.txt, exported from the wordfreq package (needs it) when missing. Frequency per billion."""
-    path = f'dict/{lang}_wordfreq.txt'
+def read_seeds(path):
+    """A seed file -> [(typo, word)]. The columns after the first two are not used here."""
+    seeds = []
+    for line in open(path, encoding='utf-8'):
+        columns = line.split('#', 1)[0].split()
+        if len(columns) >= 2:
+            seeds.append((columns[0], columns[1]))
+    return seeds
+
+
+# ---- Word frequencies --------------------------------------------------------------------------
+
+def export_wordfreq(lang):
+    """Makes dict/<lang>_wordfreq.txt from the wordfreq package when the file is missing -> its path."""
+    path = f'{FREQUENCY_FOLDER}/{lang}_wordfreq.txt'
     if not os.path.exists(path):
         from wordfreq import get_frequency_dict
-        os.makedirs('dict', exist_ok=True)
+        os.makedirs(FREQUENCY_FOLDER, exist_ok=True)
+        most_frequent_first = sorted(get_frequency_dict(lang, 'large').items(), key=lambda item: -item[1])
         with open(path, 'w', encoding='utf-8') as out:
-            for w, f in sorted(get_frequency_dict(lang, 'large').items(), key=lambda x: -x[1]):
-                n = round(f * 1e9)
-                if n >= 1 and w.isalpha():
-                    out.write(f'{w} {n}\n')
+            for word, share_of_text in most_frequent_first:
+                per_billion = round(share_of_text * 1e9)
+                if per_billion >= 1 and word.isalpha():
+                    out.write(f'{word} {per_billion}\n')
     return path
 
 
-FREQ = {lang: load_dict(wordfreq_file(lang)) for lang in ('pl', 'en')}
-
-# English words inflected the Polish way ("tasków", "commitem", "jirą") are words, never typos.
-# stems_en.txt lists the English words: own_words.py appends the ones it finds in my messages.
-STEMS = 'stems_en.txt'
-ENDINGS = ('a', 'u', 'owi', 'em', 'iem', 'ie', 'y', 'i', 'e', 'ów', 'om', 'ami', 'ach',    # task: tasków, taskiem
-           'ek', 'ka', 'ki', 'kę', 'ką',                                                    # label: labelek
-           'ować', 'uje', 'uję', 'ują', 'ował', 'owany', 'owanie', 'owy', 'owa', 'owe')     # commit: commitować
-SOFT = {'r': 'rze', 'd': 'dzie', 't': 'cie'}    # docker: dockerze, build: buildzie, commit: commicie
-
-
-def inflections(stem):
-    out = {stem + e for e in ENDINGS}
-    if stem[-1] == 'a':
-        out = {stem[:-1] + e for e in ('y', 'i', 'ę', 'ą', 'om', 'ami', 'ach')}    # jira: jiry, jirą
-    if stem[-1] == 'e':
-        out |= {stem[:-1] + e for e in ENDINGS}    # release: releasu, merge: mergować
-    if stem[-1] in SOFT:
-        out.add(stem[:-1] + SOFT[stem[-1]])
-    return out
+def add_own_words(frequency):
+    """Raises the frequency of the words I use myself. A word is treated as a word of the language that uses it more."""
+    uses = collections.Counter()
+    for path in sorted(glob.glob('own_*.txt')):    # separate sources of text, so their counts add up
+        uses.update(read_counts(path))
+    for word, count in uses.items():
+        lang = max(frequency, key=lambda lang: frequency[lang].get(word, 0))
+        if frequency[lang].get(word, 0) >= OWN_WORD_MIN_FREQUENCY:
+            frequency[lang][word] += OWN_WORD_BONUS * count
+    if uses:
+        for lang in frequency:    # the rest of the script expects the most frequent word first
+            frequency[lang] = dict(sorted(frequency[lang].items(), key=lambda item: -item[1]))
 
 
-def load_stems():
-    """(stems in use, stems commented out with '#')"""
-    used, dropped = [], []
-    if os.path.exists(STEMS):
-        for line in open(STEMS, encoding='utf-8'):
-            line = line.strip()
-            word = line.lstrip('#').split('#', 1)[0].split()
-            if len(word) == 1:
-                (dropped if line.startswith('#') else used).append(word[0].lower())
-    return used, dropped
+# {lang: {word: frequency}}, the most frequent word first.
+FREQUENCY = {lang: read_counts(export_wordfreq(lang)) for lang in LANGUAGES}
+add_own_words(FREQUENCY)
 
 
-INFLECTED = {form for stem in load_stems()[0] for form in inflections(stem)}
+# ---- Words that are never typos ----------------------------------------------------------------
+
+# stems_en.txt: English words I inflect the Polish way ("tasków", "commitem", "jirą").
+# A switched off word is one that own_words.py proposed and I rejected.
+POLISH_ENDINGS = ('a', 'u', 'owi', 'em', 'iem', 'ie', 'y', 'i', 'e', 'ów', 'om', 'ami', 'ach',    # task: tasków
+                  'ek', 'ka', 'ki', 'kę', 'ką',                                                    # label: labelek
+                  'ować', 'uje', 'uję', 'ują', 'ował', 'owany', 'owanie', 'owy', 'owa', 'owe')     # commit: commitować
+ENDINGS_OF_WORDS_ON_A = ('y', 'i', 'ę', 'ą', 'om', 'ami', 'ach')                                   # jira: jiry, jirą
+SOFTENED_LAST_LETTER = {'r': 'rze', 'd': 'dzie', 't': 'cie'}    # docker: dockerze, build: buildzie, commit: commicie
 
 
-def load_real(lang):
-    """real_<lang>.txt, made when missing -> (words that are never typos, words kept as typos: '#' in front)"""
-    path = f'real_{lang}.txt'
-    if not os.path.exists(path):
-        open(path, 'w', encoding='utf-8').write(REAL_HEADER.format(lang=lang))
-    real, typos = set(), set()
-    for line in open(path, encoding='utf-8'):
-        line = line.strip()
-        p = line.lstrip('#').split('#', 1)[0].split()
-        if p and p[0].isalpha() and (len(p) == 1 or len(p) == 2 and p[1].isdigit()):
-            (typos if line.startswith('#') else real).add(p[0].lower())
-    return real, typos
+def make_polish_forms(stem):
+    """The Polish forms of an English word -> set of words."""
+    without_last_letter, last_letter = stem[:-1], stem[-1]
+    if last_letter == 'a':
+        forms = {without_last_letter + ending for ending in ENDINGS_OF_WORDS_ON_A}
+    else:
+        forms = {stem + ending for ending in POLISH_ENDINGS}
+    if last_letter == 'e':
+        forms |= {without_last_letter + ending for ending in POLISH_ENDINGS}    # release: releasu, merge: mergować
+    if last_letter in SOFTENED_LAST_LETTER:
+        forms.add(without_last_letter + SOFTENED_LAST_LETTER[last_letter])
+    return forms
 
 
-# A word is judged once, whichever of the two files lists it.
-REAL, REAL_TYPOS = (set().union(*sets) for sets in zip(*(load_real(lang) for lang in ('pl', 'en'))))
-OTHER = {'pl': 'en', 'en': 'pl'}
-LETTERS = {'pl': PL_LETTERS, 'en': EN_LETTERS}
+def read_stems():
+    """stems_en.txt -> (stems in use, stems switched off)"""
+    return read_word_list(STEMS_FILE) if os.path.exists(STEMS_FILE) else ([], [])
 
 
-def add_own_words():
-    """own_<name>.txt: counts of independent sources (made by own_words.py), so they add up."""
-    totals = collections.Counter()
-    for path in sorted(glob.glob('own_*.txt')):
-        totals.update(load_dict(path))
-    for w, n in totals.items():
-        lang = max(FREQ, key=lambda lang: FREQ[lang].get(w, 0))
-        if FREQ[lang].get(w, 0) >= OWN_KNOWN:
-            FREQ[lang][w] += OWN_BOOST * n
-    if totals:
-        for lang in FREQ:
-            FREQ[lang] = dict(sorted(FREQ[lang].items(), key=lambda x: -x[1]))
+INFLECTED_FORMS = {form for stem in read_stems()[0] for form in make_polish_forms(stem)}
+
+# real_<lang>.txt: words that look like typos of other words. gen.py only reads them.
+#   a listed word       is never a typo, of any word, in either language
+#   a switched off word stays a typo, and gen.py does not ask about it again in out/real_<lang>_new.txt
+REAL_FILE_HEADER = """\
+# Words that look like typos of other words, but are words: gen.py never makes a typo out of a word listed here.
+# One word per line. A number after it (uses per billion words) and a comment after a '#' are optional.
+# With '#' in front, the word stays a typo and gen.py does not list it again.
+# gen.py lists the words it finds in out/real_{lang}_new.txt: move their lines here, with or without '#' in front.
+"""
 
 
-add_own_words()
+def read_real_words():
+    """real_pl.txt and real_en.txt together -> (words that are never typos, words that stay typos)
+
+    Together, because the two files only split the work of reviewing: a word is judged once for both languages.
+    """
+    real_words, real_typos = set(), set()
+    for lang in LANGUAGES:
+        path = f'real_{lang}.txt'
+        if os.path.exists(path):
+            words, switched_off = read_word_list(path)
+            real_words.update(words)
+            real_typos.update(switched_off)
+    return real_words, real_typos
 
 
-def to_keys(w):
-    return [(ALT[c], 1) if c in ALT else (c, 0) for c in w]
+def create_real_files():
+    for lang in LANGUAGES:
+        path = f'real_{lang}.txt'
+        if not os.path.exists(path):
+            open(path, 'w', encoding='utf-8').write(REAL_FILE_HEADER.format(lang=lang))
 
 
-def from_keys(ks):
-    return ''.join(BACK[k] if a and k in BACK else k for k, a in ks)
+REAL_WORDS, REAL_TYPOS = read_real_words()
 
 
-def variants(w, letters):
-    """typo -> kind of mistake"""
-    ks, n, out = to_keys(w), len(w), {}
+def is_real_word(typo, lang, word_frequency, kind):
+    """True when the typo must not be corrected, because people write it on purpose.
 
-    def add(kind, k2, first):
-        s = from_keys(k2)
-        if kind not in ALT_KINDS and (first < PROTECTED or n < LETTER_MIN_LEN):
-            return
-        if s != w and s not in out:
-            out[s] = kind
-
-    alts = [i for i, (_, a) in enumerate(ks) if a]
-    if alts:
-        add('strip', [(k, 0) for k, _ in ks], min(alts))
-        for i in alts:
-            k4 = list(ks); k4[i] = (ks[i][0], 0); add('drop', k4, i)
-            for j in (i - 1, i + 1):
-                if 0 <= j < n and ks[j][0] in ALTABLE and not ks[j][1]:
-                    k2 = list(ks); k2[i] = (ks[i][0], 0); k2[j] = (ks[j][0], 1); add('shift', k2, min(i, j))
-                    k3 = list(ks); k3[j] = (ks[j][0], 1); add('extend', k3, j)
-    for i in range(n - 1):
-        if ks[i] != ks[i + 1]:
-            k2 = list(ks); k2[i], k2[i + 1] = k2[i + 1], k2[i]; add('swap', k2, i)
-    if n >= 5:
-        for i in range(n):
-            add('miss', ks[:i] + ks[i + 1:], i)
-    for i in range(n):
-        if (i + 1 >= n or ks[i + 1] != ks[i]) and (i == 0 or ks[i - 1] != ks[i]):
-            add('double', ks[:i + 1] + ks[i:], i)
-    # A neighbouring key pressed together with the intended one: before or after it.
-    for i in range(n):
-        for c in NEAR[ks[i][0]]:
-            if c in letters:
-                add('insert', ks[:i] + [(c, 0)] + ks[i:], i)
-                add('insert', ks[:i + 1] + [(c, 0)] + ks[i + 1:], i + 1)
-                add('subst', ks[:i] + [(c, 0)] + ks[i + 1:], i)
-    # a and e mixed up ("tamplate", "jekiś"): not neighbours, but a frequent mistake of mine.
-    for i, (k, a) in enumerate(ks):
-        if k in 'ae':
-            add('vowel', ks[:i] + [('ea'[k == 'e'], a)] + ks[i + 1:], i)
-    return out
+    word_frequency: frequency of the word the typo would be corrected to.
+    """
+    if typo in REAL_WORDS or typo in INFLECTED_FORMS:
+        return True
+    frequency = FREQUENCY[lang].get(typo, 0)
+    ratio = REAL_WORD_RATIO_RALT if kind in RALT_MISTAKES else REAL_WORD_RATIO
+    if frequency > ratio * word_frequency:
+        return True
+    frequency_in_other_language = FREQUENCY[OTHER_LANGUAGE[lang]].get(typo, 0)
+    return frequency_in_other_language >= REAL_WORD_OTHER_LANGUAGE and frequency_in_other_language > frequency
 
 
-def is_real_word(typo, lang, target_freq, kind):
-    own = FREQ[lang].get(typo, 0)
-    other = FREQ[OTHER[lang]].get(typo, 0)
-    ratio = REAL_RATIO_ALT if kind in ALT_KINDS else REAL_RATIO
-    return (own > ratio * target_freq or (other >= REAL_OTHER and other > own) or typo in INFLECTED
-            or typo in REAL)
+# ---- Making the typos of one word --------------------------------------------------------------
+# One function per kind of mistake. It takes the keys of the word and the alphabet of the language, and yields
+# every way to make the mistake as: (position of the first key that changed, the keys of the typo).
+
+def replace_key(keys, position, key):
+    return keys[:position] + [key] + keys[position + 1:]
 
 
-def surviving_variants(w, lang):
-    f = FREQ[lang].get(w, 1)
-    return {t: k for t, k in variants(w, LETTERS[lang]).items() if not is_real_word(t, lang, f, k)}
+def strip_every_ralt(keys, alphabet):
+    """All Polish letters typed without RightAlt: "się" -> "sie"."""
+    ralt_positions = [position for position, key in enumerate(keys) if key.ralt]
+    if ralt_positions:
+        yield ralt_positions[0], [Key(key.letter, False) for key in keys]
 
 
-def usable(w, lang):
-    return MIN_LEN <= len(w) <= MAX_LEN and set(w) <= LETTERS[lang]
+def drop_one_ralt(keys, alphabet):
+    """One Polish letter typed without RightAlt: "również" -> "równiez"."""
+    for position, key in enumerate(keys):
+        if key.ralt:
+            yield position, replace_key(keys, position, Key(key.letter, False))
 
 
-def pick_words(lang):
+def find_ralt_neighbours(keys):
+    """(position of a RightAlt letter, position of a key next to it that types a letter with RightAlt too)"""
+    for position, key in enumerate(keys):
+        if key.ralt:
+            for neighbour in (position - 1, position + 1):
+                if not 0 <= neighbour < len(keys):
+                    continue
+                if keys[neighbour].letter in KEY_TO_RALT_LETTER and not keys[neighbour].ralt:
+                    yield position, neighbour
+
+
+def shift_ralt(keys, alphabet):
+    """RightAlt held for the neighbouring key instead: "może" -> "mozę"."""
+    for position, neighbour in find_ralt_neighbours(keys):
+        changed = replace_key(keys, position, Key(keys[position].letter, False))
+        changed = replace_key(changed, neighbour, Key(keys[neighbour].letter, True))
+        yield min(position, neighbour), changed
+
+
+def extend_ralt(keys, alphabet):
+    """RightAlt held for the neighbouring key too: "właśnie" -> "włąśnie"."""
+    for _, neighbour in find_ralt_neighbours(keys):
+        yield neighbour, replace_key(keys, neighbour, Key(keys[neighbour].letter, True))
+
+
+def swap_neighbours(keys, alphabet):
+    """Two keys next to each other pressed in the wrong order: "jest" -> "jset"."""
+    for position in range(len(keys) - 1):
+        if keys[position] != keys[position + 1]:
+            yield position, keys[:position] + [keys[position + 1], keys[position]] + keys[position + 2:]
+
+
+def miss_key(keys, alphabet):
+    """A key not pressed: "konkretny" -> "kokretny"."""
+    if len(keys) >= MISSING_LETTER_MIN_LENGTH:
+        for position in range(len(keys)):
+            yield position, keys[:position] + keys[position + 1:]
+
+
+def double_key(keys, alphabet):
+    """A key pressed twice: "wersji" -> "weersji". Not for a letter that is already doubled."""
+    for position, key in enumerate(keys):
+        same_as_previous = position > 0 and keys[position - 1] == key
+        same_as_next = position + 1 < len(keys) and keys[position + 1] == key
+        if not same_as_previous and not same_as_next:
+            yield position, keys[:position] + [key] + keys[position:]
+
+
+def find_neighbour_letters(key, alphabet):
+    return [Key(letter, False) for letter in NEIGHBOUR_KEYS.get(key.letter, ()) if letter in alphabet]
+
+
+def insert_neighbour_key(keys, alphabet):
+    """A neighbouring key pressed together with the right one, before or after it: "from" -> "froim"."""
+    for position, key in enumerate(keys):
+        for extra in find_neighbour_letters(key, alphabet):
+            yield position, keys[:position] + [extra] + keys[position:]
+            yield position + 1, keys[:position + 1] + [extra] + keys[position + 1:]
+
+
+def hit_neighbour_key(keys, alphabet):
+    """A neighbouring key pressed instead of the right one: "znowu" -> "znowi"."""
+    for position, key in enumerate(keys):
+        for wrong in find_neighbour_letters(key, alphabet):
+            yield position, replace_key(keys, position, wrong)
+
+
+def mix_up_a_and_e(keys, alphabet):
+    """a typed for e or e for a: "template" -> "tamplate". Not neighbouring keys, but a frequent mistake of mine."""
+    for position, key in enumerate(keys):
+        if key.letter in ('a', 'e'):
+            other_vowel = 'e' if key.letter == 'a' else 'a'
+            yield position, replace_key(keys, position, Key(other_vowel, key.ralt))
+
+
+# Kind of mistake (the name used in the files) and the function that makes it.
+# The order matters: a typo that two kinds of mistake produce is given the first of the two kinds.
+MISTAKES = {
+    'strip': strip_every_ralt,
+    'drop': drop_one_ralt,
+    'shift': shift_ralt,
+    'extend': extend_ralt,
+    'swap': swap_neighbours,
+    'miss': miss_key,
+    'double': double_key,
+    'insert': insert_neighbour_key,
+    'subst': hit_neighbour_key,
+    'vowel': mix_up_a_and_e,
+}
+RALT_MISTAKES = {'strip', 'drop', 'shift', 'extend'}
+
+
+def make_typos(word, alphabet):
+    """Every typo of the word -> {typo: kind of mistake}. Real words are still among them."""
+    keys = split_into_keys(word)
+    typos = {}
+    for kind, make_mistake in MISTAKES.items():
+        is_letter_mistake = kind not in RALT_MISTAKES
+        if is_letter_mistake and len(word) < LETTER_MISTAKE_MIN_LENGTH:
+            continue
+        for first_changed_position, typo_keys in make_mistake(keys, alphabet):
+            if is_letter_mistake and first_changed_position < PROTECTED_FIRST_LETTERS:
+                continue
+            typo = join_keys(typo_keys)
+            if typo != word and typo not in typos:
+                typos[typo] = kind
+    return typos
+
+
+def make_correctable_typos(word, lang):
+    """The typos of the word that are not real words -> {typo: kind of mistake}"""
+    word_frequency = FREQUENCY[lang].get(word, 1)
+    return {typo: kind for typo, kind in make_typos(word, ALPHABET[lang]).items()
+            if not is_real_word(typo, lang, word_frequency, kind)}
+
+
+def can_get_typos(word, lang):
+    return MIN_WORD_LENGTH <= len(word) <= MAX_WORD_LENGTH and set(word) <= ALPHABET[lang]
+
+
+# ---- The words for which typos are generated: words_<lang>.txt -------------------------------------------------
+# gen.py only appends to the file, so it can be edited by hand: delete a line (or switch it off with '#') to
+# remove a word, add a line to add one.
+
+GENERATED_UP_TO = re.compile(r'# generated up to (\d+)')
+
+
+def pick_most_frequent_words(lang):
+    """The WORD_COUNT most frequent words that have at least one correctable typo."""
     picked = []
-    for w in FREQ[lang]:    # the dictionary is sorted by frequency
-        if usable(w, lang) and surviving_variants(w, lang):
-            picked.append(w)
+    for word in FREQUENCY[lang]:
+        if can_get_typos(word, lang) and make_correctable_typos(word, lang):
+            picked.append(word)
             if len(picked) == WORD_COUNT[lang]:
                 break
     return picked
 
 
-def words_file(lang):
+def count_generated_words(path):
+    """The largest N of the "# generated up to N" lines that gen.py wrote to the file. 0 without the file."""
+    if not os.path.exists(path):
+        return 0
+    marks = [GENERATED_UP_TO.fullmatch(line.strip()) for line in open(path, encoding='utf-8')]
+    return max((int(mark[1]) for mark in marks if mark), default=0)
+
+
+def append_words(path, lang, already_generated):
+    is_new = not os.path.exists(path) or os.path.getsize(path) == 0
+    with open(path, 'a', encoding='utf-8') as out:
+        if is_new:
+            out.write(f'# Most frequent words, {MIN_WORD_LENGTH}-{MAX_WORD_LENGTH} letters, frequency per billion '
+                      f'words from {FREQUENCY_FOLDER}/{lang}_wordfreq.txt.\n# Delete what you never type, add what '
+                      f'is missing. gen.py only appends here, when WORD_COUNT grows.\n')
+        out.write(f'# generated up to {WORD_COUNT[lang]}\n')
+        for word in pick_most_frequent_words(lang)[already_generated:]:
+            out.write(f'{word}\t{FREQUENCY[lang][word]}\n')
+
+
+def load_words(lang):
+    """words_<lang>.txt, first created or extended when the setting word_count asks for more words."""
     path = f'words_{lang}.txt'
-    lines = open(path, encoding='utf-8').read().splitlines() if os.path.exists(path) else []
-    done = max((int(l.split()[-1]) for l in lines if l.startswith('# generated up to ')), default=0)
-    if done < WORD_COUNT[lang]:
-        with open(path, 'a', encoding='utf-8') as out:
-            if not lines:
-                out.write(f'# Most frequent words, {MIN_LEN}-{MAX_LEN} letters, frequency per billion words from '
-                          f'dict/{lang}_wordfreq.txt.\n# Delete what you never type, add what is missing. '
-                          f'gen.py only appends here, when WORD_COUNT grows.\n')
-            out.write(f'# generated up to {WORD_COUNT[lang]}\n')
-            for w in pick_words(lang)[done:]:
-                out.write(f'{w}\t{FREQ[lang][w]}\n')
-        lines = open(path, encoding='utf-8').read().splitlines()
-    words = []
-    for line in lines:
-        line = line.split('#', 1)[0].strip()
-        if line:
-            words.append(line.split()[0].lower())
+    already_generated = count_generated_words(path)
+    if already_generated < WORD_COUNT[lang]:
+        append_words(path, lang, already_generated)
+    words, _ = read_word_list(path)
     return words
 
 
-def typos_all(lang, words):
-    """All unambiguous typos of the words, best first: (score, typo, word, kind)."""
-    targets = set(words)
-    # Ambiguity is judged against every word that could outrank a target, not only the chosen ones.
-    floor = min(FREQ[lang].get(w, 1) for w in targets) * min(WEIGHT.values()) / 10
-    top2 = {}
-    for w in [w for w, f in FREQ[lang].items() if f >= floor and usable(w, lang)] + [w for w in targets
-                                                                                      if w not in FREQ[lang]]:
-        f = FREQ[lang].get(w, 1)
-        for t, kind in surviving_variants(w, lang).items():
-            hit = (f * WEIGHT[kind], w, kind)
-            cur = top2.get(t)
-            if cur is None:
-                top2[t] = [hit, None]
-            elif hit > cur[0]:
-                cur[1] = cur[0]; cur[0] = hit
-            elif cur[1] is None or hit > cur[1]:
-                cur[1] = hit
-    rows = []
-    for t, (best, second) in top2.items():
-        if best[1] not in targets:
+# ---- Choosing the typos ------------------------------------------------------------------------
+
+class Correction(NamedTuple):
+    """A word that a typo could be corrected to. score = frequency of the word * weight of the kind of mistake."""
+    score: float
+    word: str
+    kind: str
+
+
+class Rule(NamedTuple):
+    """One line of the output: typo -> word."""
+    score: float
+    typo: str
+    word: str
+    kind: str
+
+
+def rank_typos(lang, words):
+    """Every typo that can be corrected to exactly one of the words -> [Rule], the highest score first."""
+    words = set(words)
+    frequency = FREQUENCY[lang]
+
+    # A typo of a listed word may also be a typo of a word that is not listed. To find such typos, typos are
+    # made of every word whose score can be at least 1/AMBIGUITY_MARGIN of the lowest score of a listed word.
+    lowest_score = min(frequency.get(word, 1) for word in words) * min(WEIGHT.values())
+    min_rival_frequency = lowest_score / AMBIGUITY_MARGIN
+    rivals = [word for word, word_frequency in frequency.items()
+              if word_frequency >= min_rival_frequency and can_get_typos(word, lang)]
+    words_without_frequency = [word for word in words if word not in frequency]
+
+    best, second_best = {}, {}    # typo -> Correction
+    for word in rivals + words_without_frequency:
+        word_frequency = frequency.get(word, 1)
+        for typo, kind in make_correctable_typos(word, lang).items():
+            correction = Correction(word_frequency * WEIGHT[kind], word, kind)
+            if typo not in best:
+                best[typo] = correction
+            elif correction > best[typo]:
+                second_best[typo] = best[typo]
+                best[typo] = correction
+            elif typo not in second_best or correction > second_best[typo]:
+                second_best[typo] = correction
+
+    rules = []
+    for typo, correction in best.items():
+        if correction.word not in words:
             continue
-        if second and second[0] * 10 > best[0]:
-            continue    # two plausible targets: a replacement would be a guess
-        rows.append((best[0], t, best[1], best[2]))
-    rows.sort(reverse=True)
-    return rows
+        rival = second_best.get(typo)
+        if rival and rival.score * AMBIGUITY_MARGIN > correction.score:
+            continue    # two probable words: a correction would be a guess
+        rules.append(Rule(correction.score, typo, correction.word, correction.kind))
+    rules.sort(reverse=True)
+    return rules
 
 
-def seed_files(lang):
-    return sorted(f for f in os.listdir('.') if f.startswith('seed') and f.endswith(f'_{lang}.tsv'))
+def drop_typos_of_two_words(ranked):
+    """Drops a typo that Polish corrects to one word and English to another. {lang: [Rule]} -> {lang: [Rule]}
+
+    The same typo of the same word in both languages ("prbolem") stays in both lists.
+    """
+    words_of_typo = collections.defaultdict(set)
+    for rules in ranked.values():
+        for rule in rules:
+            words_of_typo[rule.typo].add(rule.word)
+    return {lang: [rule for rule in rules if len(words_of_typo[rule.typo]) == 1] for lang, rules in ranked.items()}
 
 
-def seeds(path):
-    out = []
-    for line in open(path, encoding='utf-8'):
-        p = line.split('#', 1)[0].split()
-        if len(p) >= 2:
-            out.append((p[0], p[1]))
-    return out
+def write_typos(lang, rules):
+    with open(f'{OUTPUT_FOLDER}/typos_{lang}.tsv', 'w', encoding='utf-8') as out:
+        for rule in rules:
+            out.write(f'{rule.typo}\t{rule.word}\t{rule.kind}\n')
 
 
-# Morfeusz knows archaic, dialect and rare forms too: as typos they are more likely than as words.
-RARE_FORMS = ('daw.', 'przest.', 'gwar.', 'hist.', 'rzad.')
+# ---- Typos of the output that are words: out/real_<lang>_new.txt --------------------------------
+
+# Morfeusz also knows archaic, dialect and rare forms. Such a form is more probably a typo than a word.
+MORFEUSZ_RARE_FORMS = ('daw.', 'przest.', 'gwar.', 'hist.', 'rzad.')
 
 
-def polish_speller():
+def load_polish_speller():
+    """-> function(word) that tells whether Morfeusz, an offline dictionary of Polish, knows the word"""
     import morfeusz2
-    analyser = morfeusz2.Morfeusz()
+    morfeusz = morfeusz2.Morfeusz()
 
     def is_word(interpretation):
         _, lemma, tag, _, qualifiers = interpretation
         lemma = lemma.split(':')[0]
-        return (tag != 'ign' and not tag.startswith('brev') and lemma == lemma.lower()    # no names
-                and not any(rare in q for q in qualifiers for rare in RARE_FORMS))
+        is_unknown = tag == 'ign'
+        is_abbreviation = tag.startswith('brev')
+        is_name = lemma != lemma.lower()
+        is_rare = any(rare in qualifier for qualifier in qualifiers for rare in MORFEUSZ_RARE_FORMS)
+        return not (is_unknown or is_abbreviation or is_name or is_rare)
 
-    def known(word):
-        # Morfeusz may cut a word into segments ("byłem": "był" + "em"): every segment has to be a word.
-        analyses = analyser.analyse(word)
-        reached = {0}
-        for start, end, interpretation in analyses:
-            if start in reached and is_word(interpretation):
-                reached.add(end)
-        return max(end for _, end, _ in analyses) in reached
+    def is_polish_word(word):
+        # Morfeusz may cut a word into pieces ("byłem": "był" + "em") and describes each piece between two
+        # numbered points. The word is known when known pieces lead from point 0 to the last point.
+        pieces = morfeusz.analyse(word)
+        last_point = max(end for _, end, _ in pieces)
+        reached_points = {0}
+        for start, end, interpretation in pieces:
+            if start in reached_points and is_word(interpretation):
+                reached_points.add(end)
+        return last_point in reached_points
 
-    return known
+    return is_polish_word
 
 
-def english_speller():
+def load_english_speller():
+    """-> function(word) that tells whether Hunspell en_US, read offline by the spylls package, knows the word"""
     from spylls.hunspell import Dictionary
     return Dictionary.from_files('en_US').lookup
 
 
-def offer_real(spellers, chosen):
-    """Writes out/real_<lang>_new.txt -> how many words each holds.
+def find_language_of_word(word, spellers):
+    """The language in which the word is a word frequent enough to be reviewed, or None.
 
-    Both spellers check the typos of both languages ("cos" is a typo of the Polish "coś" and an English word).
-    A word of both languages is offered once, for the language that uses it more."""
-    offered = {lang: {} for lang in spellers}
-    for rows in chosen.values():
-        for _, typo, word, kind in rows:
-            if typo in REAL_TYPOS:
-                continue
-            homes = [(FREQ[lang].get(typo, 0), lang) for lang in spellers]
-            homes = [(freq, lang) for freq, lang in homes if freq >= REAL_FLOOR and spellers[lang](typo)]
-            if homes:
-                freq, lang = max(homes)
-                offered[lang][typo] = (freq, word, kind)
-    for lang, words in offered.items():
-        with open(f'out/real_{lang}_new.txt', 'w', encoding='utf-8') as out:
-            for typo, (freq, word, kind) in sorted(words.items(), key=lambda x: (-x[1][0], x[0])):
-                out.write(f'{typo}\t{freq}\t# -> {word} ({kind})\n')
-    return {lang: len(words) for lang, words in offered.items()}
+    A word of both languages is assigned to the one that uses it more.
+    """
+    languages = [(FREQUENCY[lang].get(word, 0), lang) for lang in LANGUAGES]
+    languages = [(frequency, lang) for frequency, lang in languages
+                 if frequency >= REVIEW_MIN_FREQUENCY and spellers[lang](word)]
+    return max(languages)[1] if languages else None
 
 
-def size(lang, scale):
-    return None if scale is None or TYPO_COUNT[lang] is None else int(TYPO_COUNT[lang] * scale)
+def write_review_files(spellers, chosen):
+    """Writes out/real_<lang>_new.txt -> {lang: number of words in it}
 
+    The typos of both languages are checked in both dictionaries: "cos", a typo of the Polish "coś", is an
+    English word and is written to out/real_en_new.txt. The lines are ready to be moved to real_<lang>.txt.
+    """
+    to_review = {lang: {} for lang in LANGUAGES}    # lang -> {typo: Rule}; a typo may be in both lists of typos
+    for rules in chosen.values():
+        for rule in rules:
+            if rule.typo in REAL_TYPOS:
+                continue    # already judged: it stays a typo
+            lang = find_language_of_word(rule.typo, spellers)
+            if lang:
+                to_review[lang][rule.typo] = rule
+    for lang, rules in to_review.items():
+        frequency = FREQUENCY[lang]
+        most_frequent_first = sorted(rules.values(), key=lambda rule: (-frequency[rule.typo], rule.typo))
+        with open(f'{OUTPUT_FOLDER}/real_{lang}_new.txt', 'w', encoding='utf-8') as out:
+            for rule in most_frequent_first:
+                out.write(f'{rule.typo}\t{frequency[rule.typo]}\t# -> {rule.word} ({rule.kind})\n')
+    return {lang: len(rules) for lang, rules in to_review.items()}
+
+
+# ---- Report: out/report.txt --------------------------------------------------------------------
+
+def explain_missing_seed(typo, word, lang, words, position_of_typo):
+    """Why the output does not have the seed typo -> text"""
+    kind = make_typos(word, ALPHABET[lang]).get(typo)
+    if word not in words:
+        return 'word not in words file'
+    if not can_get_typos(word, lang):
+        return 'length'
+    if kind is None:
+        return 'kind of mistake not modelled'
+    if is_real_word(typo, lang, FREQUENCY[lang].get(word, 1), kind):
+        return f'typo is a real word ({kind})'
+    if typo not in position_of_typo:
+        return f'ambiguous ({kind})'
+    position, corrected_to = position_of_typo[typo]
+    if corrected_to == word:
+        return f'below the typo_count cut (rank {position}, {kind})'
+    return f'is corrected to {corrected_to} instead ({kind})'
+
+
+def report_language(lang, words, ranked, chosen):
+    """words: the words for which typos are generated. ranked: every typo, best first. chosen: the part written out."""
+    words = set(words)
+    kind_counts = collections.Counter(rule.kind for rule in chosen)
+    words_with_typo = {rule.word for rule in chosen}
+    lines = [f'{lang}: {len(words)} words ({len(words_with_typo)} with a typo in the output), '
+             f'{len(chosen)} typos of {len(ranked)}, {dict(kind_counts.most_common())}']
+
+    position_of_typo = {rule.typo: (position, rule.word) for position, rule in enumerate(ranked)}
+
+    def is_found(typo, word, list_size):
+        if typo not in position_of_typo:
+            return False
+        position, corrected_to = position_of_typo[typo]
+        return corrected_to == word and position < list_size
+
+    list_sizes = [int(TYPO_COUNT[lang] * scale) for scale in REPORT_SCALES]
+    column_titles = [str(list_size) for list_size in list_sizes] + ['all']
+    list_sizes.append(len(ranked))
+
+    seed_files = find_seed_files(lang)
+    name_width = max(map(len, seed_files), default=0) + 4
+    lines.append('  seeds found among the first N typos of the list:')
+    lines.append(' ' * (2 + name_width) + ''.join(f'{title:>7}' for title in column_titles) + f'{"seeds":>8}')
+    for path in seed_files:
+        seeds = read_seeds(path)
+        found_counts = [sum(is_found(typo, word, list_size) for typo, word in seeds) for list_size in list_sizes]
+        lines.append(f'  {path:<{name_width}}' + ''.join(f'{count:>7}' for count in found_counts)
+                     + f'{len(seeds):>8}')
+
+    for path in seed_files:
+        lines.append(f'  {path} missing at size {TYPO_COUNT[lang]}:')
+        for typo, word in read_seeds(path):
+            if not is_found(typo, word, len(chosen)):
+                reason = explain_missing_seed(typo, word, lang, words, position_of_typo)
+                lines.append(f'    {typo} -> {word}: {reason}')
+    return lines
+
+
+# ---- Main --------------------------------------------------------------------------------------
 
 def main():
-    spellers = {'pl': polish_speller(), 'en': english_speller()}    # first: a missing package fails at once
-    words = {lang: words_file(lang) for lang in ('pl', 'en')}
-    every = {lang: typos_all(lang, words[lang]) for lang in ('pl', 'en')}
-    # The same typo from both languages (e.g. "prbolem"): kept once if it means the same word, dropped otherwise.
-    targets = collections.defaultdict(set)
-    for rows in every.values():
-        for _, t, w, _ in rows:
-            targets[t].add(w)
-    every = {lang: [r for r in rows if len(targets[r[1]]) == 1] for lang, rows in every.items()}
-    chosen = {lang: every[lang][:size(lang, 1)] for lang in every}
+    # First, so that a missing package stops the script now and not after minutes of work.
+    spellers = {'pl': load_polish_speller(), 'en': load_english_speller()}
+    create_real_files()
 
-    os.makedirs('out', exist_ok=True)
-    for lang in ('pl', 'en'):
-        with open(f'out/typos_{lang}.tsv', 'w', encoding='utf-8') as out:
-            for _, t, w, kind in chosen[lang]:
-                out.write(f'{t}\t{w}\t{kind}\n')
+    words = {lang: load_words(lang) for lang in LANGUAGES}
+    ranked = drop_typos_of_two_words({lang: rank_typos(lang, words[lang]) for lang in LANGUAGES})
+    chosen = {lang: ranked[lang][:TYPO_COUNT[lang]] for lang in LANGUAGES}
 
-    offered = offer_real(spellers, chosen)
-    report = [f'typos that are words: {len(REAL)} listed in real_*.txt as words, {len(REAL_TYPOS)} as typos, '
-              + ', '.join(f'{n} new in out/real_{lang}_new.txt' for lang, n in offered.items())]
-    for lang in ('pl', 'en'):
-        rows = chosen[lang]
-        kinds = collections.Counter(r[3] for r in rows)
-        report.append(f'{lang}: {len(words[lang])} words ({len({r[2] for r in rows})} with a typo in the output), '
-                      f'{len(rows)} typos of {len(every[lang])}, {dict(kinds.most_common())}')
-        rank = {t: (i, w) for i, (_, t, w, _) in enumerate(every[lang])}
-        sizes = [size(lang, s) for s in REPORT_SCALE]
-        names = seed_files(lang)
-        width = max(map(len, names), default=0) + 4
-        report.append('  seeds found among the first N typos of the list:')
-        report.append(' ' * (2 + width) + ''.join(f'{s or "all":>7}' for s in sizes) + f'{"seeds":>8}')
-        for path in names:
-            pairs = seeds(path)
-            counts = [sum(1 for t, c in pairs if t in rank and rank[t][1] == c and (s is None or rank[t][0] < s))
-                      for s in sizes]
-            report.append(f'  {path:<{width}}' + ''.join(f'{n:>7}' for n in counts) + f'{len(pairs):>8}')
-        for path in seed_files(lang):
-            missing = []
-            for t, c in seeds(path):
-                if t in rank and rank[t][1] == c and rank[t][0] < (size(lang, 1) or len(rank)):
-                    continue
-                v = variants(c, LETTERS[lang])
-                if c not in words[lang]:
-                    why = 'word not in words file'
-                elif not usable(c, lang):
-                    why = 'length'
-                elif t not in v:
-                    why = 'kind of mistake not modelled'
-                elif is_real_word(t, lang, FREQ[lang].get(c, 1), v[t]):
-                    why = f'typo is a real word ({v[t]})'
-                elif t in rank and rank[t][1] == c:
-                    why = f'below the typo_count cut (rank {rank[t][0]}, {v[t]})'
-                elif t in rank:
-                    why = f'goes to {rank[t][1]} instead ({v[t]})'
-                else:
-                    why = f'ambiguous ({v[t]})'
-                missing.append(f'    {t} -> {c}: {why}')
-            report.append(f'  {path} missing at size {size(lang, 1)}:')
-            report.extend(missing)
-    open('out/report.txt', 'w', encoding='utf-8').write('\n'.join(report) + '\n')
+    os.makedirs(OUTPUT_FOLDER, exist_ok=True)
+    for lang in LANGUAGES:
+        write_typos(lang, chosen[lang])
+    review_counts = write_review_files(spellers, chosen)
+
+    report = [f'typos that are words: {len(REAL_WORDS)} listed in real_*.txt as words, {len(REAL_TYPOS)} as typos, '
+              + ', '.join(f'{count} new in out/real_{lang}_new.txt' for lang, count in review_counts.items())]
+    for lang in LANGUAGES:
+        report.extend(report_language(lang, words[lang], ranked[lang], chosen[lang]))
+    open(f'{OUTPUT_FOLDER}/report.txt', 'w', encoding='utf-8').write('\n'.join(report) + '\n')
     print('\n'.join(report))
 
 

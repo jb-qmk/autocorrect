@@ -56,7 +56,7 @@ By hand:
   a new line.
 
 `gen.py` adds up every `own_<name>.txt`: different sources are different conversations. Words already in the `wordfreq`
-lists rank higher by `own_boost` times their count.
+lists rank higher by `own_word_bonus` times their count.
 
 ### 2. `calibrate.py`: weights of the mistake kinds
 
@@ -68,7 +68,7 @@ Prints how often each kind of mistake occurs in real typos, relative to a transp
 `[weight]` in `gen.toml`. It is needed rarely, for example after adding many new `seed*.tsv` typos.
 
 The weights are counted from your own typos in `seed*.tsv`, separately for each language: for every typo the script finds
-the kind of mistake (`variants()` in `gen.py`). The numbers are only as good as the number of typos of a given kind, so
+the kind of mistake (`MISTAKES` in `gen.py`). The numbers are only as good as the number of typos of a given kind, so
 the rare kinds vary the most.
 
 ### 3. `gen.py`: generating the typos
@@ -101,22 +101,52 @@ naprawę	4365	# -> naprawdę (miss)
 ```
 
 - A listed word is never a typo: `gen.py` makes no rule out of it, for any word of either language.
-- With `#` in front, the word stays a typo and is not offered again.
+- With `#` in front, the word stays a typo and is not listed again.
 - The number (uses per billion words) and the comment are optional.
 
 `gen.py` only reads these files (it creates them empty). After each run `out/real_pl_new.txt` and
 `out/real_en_new.txt` list, most frequent first, the typos of `out/typos_*.tsv` that an offline spelling dictionary
-knows (Morfeusz for Polish, Hunspell `en_US` for English), that are used at least `real_floor` times per billion words
-and that neither file lists yet. Until you move a line, the word stays a typo. Both dictionaries check the typos of
-both languages: `cos`, a typo of the Polish `coś`, is offered in `out/real_en_new.txt`. A word of both languages is
-offered once, for the language that uses it more.
+knows (Morfeusz for Polish, Hunspell `en_US` for English), that are used at least `review_min_frequency` times per
+billion words and that neither file lists yet. Until you move a line, the word stays a typo. Both dictionaries check the typos of
+both languages: `cos`, a typo of the Polish `coś`, is written to `out/real_en_new.txt`. A word of both languages is
+written once, to the file of the language that uses it more.
 
-Settings are optional, in `gen.toml` in the working folder; what is missing keeps the default from `gen.py`:
-`word_count` (how many words are protected), `typo_count` (size of the output), `[weight]` (how likely each kind of
-mistake is), `real_ratio`, `real_ratio_alt` and `real_other` (what counts as a real word rather than a typo), `real_floor` (how
-frequent a word has to be to get into `out/real_*_new.txt`),
-`own_boost` and `own_known` (your vocabulary). A misspelled key is an error. The Polish inflection of English words
-(`ENDINGS`) is in `gen.py`.
+Settings are optional, in `gen.toml` in the working folder; what is missing keeps the default from `gen.py`. Each one
+is described in the "Settings" section at the top of `gen.py`. A misspelled name is an error.
+
+| Setting                                                   | Meaning                                                        |
+|-----------------------------------------------------------|----------------------------------------------------------------|
+| `[word_count]`                                            | how many of the most frequent words get typos                  |
+| `[typo_count]`                                            | size of the output                                             |
+| `[weight]`                                                | how probable each kind of mistake is                           |
+| `min_word_length`, `max_word_length`                      | which words get typos                                          |
+| `letter_mistake_min_length`, `missing_letter_min_length`, `protected_first_letters` | where letter mistakes are made       |
+| `real_word_ratio`, `real_word_ratio_ralt`, `real_word_other_language` | when a typo counts as a real word                  |
+| `review_min_frequency`                                    | how frequent a word has to be to get into `out/real_*_new.txt` |
+| `ambiguity_margin`                                        | when a typo that fits two words is still corrected             |
+| `own_word_bonus`, `own_word_min_frequency`                | your vocabulary                                                |
+| `report_scales`                                           | list sizes compared in `out/report.txt`                        |
+
+The Polish inflection of English words (`POLISH_ENDINGS`) is in `gen.py`.
+
+#### Format of the word lists
+
+`words_*.txt`, `real_*.txt` and `stems_en.txt` share one format (`read_word_list()` in `gen.py`). One word per line;
+columns are separated by any spaces or tabs:
+
+```text
+word
+word 1234
+word 1234  # comment
+#word 1234 # comment
+# word
+# Any other text
+```
+
+A number may follow the word and a `#` comment may end the line; the scripts ignore both. `#` in front of the word,
+with or without spaces after it, switches the word off. What that means depends on the file: a word taken out
+(`words_*.txt`), a word that stays a typo (`real_*.txt`), a stem not to be proposed again (`stems_en.txt`). Any other
+line starting with `#` is a comment. A line that is neither is an error.
 
 ### 4. `compile_dictionary.py`: the dictionary
 
@@ -131,8 +161,9 @@ python3 $TOOLS/compile_dictionary.py \
     --rest-dir out
 ```
 
-All `seed*.tsv` rules go in, followed by as many of `out/typos_*.tsv` as fit the budget, four Polish rules to one
-English. `out/dictionary.tsv` lists what went in, in the order it was added. What did not fit is written to
+All `seed*.tsv` rules are compiled into the dictionary, followed by as many rules of `out/typos_*.tsv` as fit the
+budget, four Polish rules to one English. `out/dictionary.tsv` lists the rules of the dictionary, in the order they
+were added. What did not fit is written to
 `out/typos_pl_rest.tsv` and `out/typos_en_rest.tsv`. See the
 [module README](../README.md#compiler-options) for all options.
 
@@ -160,4 +191,4 @@ mozę	może	shift
 ```
 
 The third column is the kind of mistake: `swap`, `miss`, `extend`, `drop`, `strip`, `shift`, `double`, `insert`,
-`subst`, `vowel` (see `variants()` in `gen.py`). Two mistakes in one word: `swap,double`. Unknown: `manual`.
+`subst`, `vowel` (see `MISTAKES` in `gen.py`). Two mistakes in one word: `swap,double`. Unknown: `manual`.
