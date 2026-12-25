@@ -6,9 +6,9 @@ Run it from the working folder: every file below is read from and written to the
 Reads:
     gen.toml                  settings, see the "Settings" section below
     dict/<lang>_wordfreq.txt  how often each word is used (exported from the wordfreq package when missing)
-    own_<name>.txt            how many times I used each word (made by own_words.py)
+    own_<name>.txt            how many times each word was typed in chats (made by own_words.py)
     words_<lang>.txt          the words for which typos are generated
-    stems_en.txt              English words I inflect the Polish way: their Polish forms are never typos
+    stems_en.txt              English words used with Polish endings: their Polish forms are never typos
     real_<lang>.txt           words that look like typos of other words: they are never typos
     seed*_<lang>.tsv          typos made in real life, used only to check the result (out/report.txt)
 
@@ -114,7 +114,7 @@ AMBIGUITY_MARGIN = read_setting('ambiguity_margin', 10)
 
 # Every use of a word in own_<name>.txt adds this much to its frequency...
 OWN_WORD_BONUS = read_setting('own_word_bonus', 10000)
-# ...but only when the word already has at least this frequency: my typos are in own_<name>.txt too.
+# ...but only when the word already has at least this frequency: own_<name>.txt holds typos too.
 OWN_WORD_MIN_FREQUENCY = read_setting('own_word_min_frequency', 100)
 
 # The report counts the seed typos found in a list of typo_count * each of these sizes, and in the whole list.
@@ -249,7 +249,10 @@ def export_wordfreq(lang):
 
 
 def add_own_words(frequency):
-    """Raises the frequency of the words I use myself. A word is treated as a word of the language that uses it more."""
+    """Raises the frequency of the words listed in own_*.txt.
+
+    A word is treated as a word of the language that uses it more.
+    """
     uses = collections.Counter()
     for path in sorted(glob.glob('own_*.txt')):    # separate sources of text, so their counts add up
         uses.update(read_counts(path))
@@ -269,8 +272,8 @@ add_own_words(FREQUENCY)
 
 # ---- Words that are never typos ----------------------------------------------------------------
 
-# stems_en.txt: English words I inflect the Polish way ("tasków", "commitem", "jirą").
-# A switched off word is one that own_words.py proposed and I rejected.
+# stems_en.txt: English words used with Polish endings ("tasków", "commitem", "jirą").
+# A switched off word is one that own_words.py proposed and that was rejected by hand.
 POLISH_ENDINGS = ('a', 'u', 'owi', 'em', 'iem', 'ie', 'y', 'i', 'e', 'ów', 'om', 'ami', 'ach',    # task: tasków
                   'ek', 'ka', 'ki', 'kę', 'ką',                                                    # label: labelek
                   'ować', 'uje', 'uję', 'ują', 'ował', 'owany', 'owanie', 'owy', 'owa', 'owe')     # commit: commitować
@@ -440,7 +443,7 @@ def hit_neighbour_key(keys, alphabet):
 
 
 def mix_up_a_and_e(keys, alphabet):
-    """a typed for e or e for a: "template" -> "tamplate". Not neighbouring keys, but a frequent mistake of mine."""
+    """a typed for e or e for a: "template" -> "tamplate". Not neighbouring keys, but seed*.tsv has such typos."""
     for position, key in enumerate(keys):
         if key.letter in ('a', 'e'):
             other_vowel = 'e' if key.letter == 'a' else 'a'

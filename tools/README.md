@@ -7,13 +7,13 @@ Scripts that prepare the dictionary compiled into the firmware. Python 3. `gen.p
 `compile_dictionary.py` needs only rule files you provide (see the [module README](../README.md)). The other scripts
 are an optional pipeline that produces such files. The generator is tuned for Polish and English; the compiler is not.
 
-| Script                  | Purpose                                                                           |
-|-------------------------|-----------------------------------------------------------------------------------|
-| `own_words.py`          | Collects your own vocabulary and probable typos from your chat history            |
-| `calibrate.py`          | Measures how often each kind of mistake occurs in real typos                      |
-| `gen.py`                | Generates ranked typo lists for Polish and English from word frequencies          |
-| `compile_dictionary.py` | Packs rule files into the dictionary header                                       |
-| `polish.json`           | Alphabet mapping for the extra Polish letters                                     |
+| Script                  | Purpose                                                                  |
+|-------------------------|--------------------------------------------------------------------------|
+| `own_words.py`          | Collects your own vocabulary and probable typos from your chat history   |
+| `calibrate.py`          | Measures how often each kind of mistake occurs in real typos             |
+| `gen.py`                | Generates ranked typo lists for Polish and English from word frequencies |
+| `compile_dictionary.py` | Packs rule files into the dictionary header                              |
+| `polish.json`           | Alphabet mapping for the extra Polish letters                            |
 
 ## Working folder
 
@@ -45,8 +45,8 @@ Creates:
 - `own_<name>.txt`: how many times you used each word. One source, one file. A rerun keeps the larger of the old and the
   new count of each word, so deleted logs do not shrink it and nothing is counted twice.
 - `stems_en.txt`: English words you inflect the Polish way (`task` protects `tasków`, `taskiem`). Only appended to.
-- `out/own_candidates.tsv`: unknown words one edit away from a known one, probably your typos. Built from the current
-  run only, overwritten every time. Nothing reads it.
+- `out/own_candidates.tsv`: unknown words one mistake away from a known word, probably your typos. Built from the
+  current run only, overwritten every time. Nothing reads it.
 
 By hand:
 
@@ -67,7 +67,8 @@ python3 $TOOLS/calibrate.py
 Prints how often each kind of mistake occurs in real typos, relative to a transposition. Copy the numbers by hand into
 `[weight]` in `gen.toml`. It is needed rarely, for example after adding many new `seed*.tsv` typos.
 
-The weights are counted from your own typos in `seed*.tsv`, separately for each language: for every typo the script finds
+The weights are counted from your own typos in `seed*.tsv`, separately for each language: for every typo the script
+finds
 the kind of mistake (`MISTAKES` in `gen.py`). The numbers are only as good as the number of typos of a given kind, so
 the rare kinds vary the most.
 
@@ -107,25 +108,26 @@ naprawę	4365	# -> naprawdę (miss)
 `gen.py` only reads these files (it creates them empty). After each run `out/real_pl_new.txt` and
 `out/real_en_new.txt` list, most frequent first, the typos of `out/typos_*.tsv` that an offline spelling dictionary
 knows (Morfeusz for Polish, Hunspell `en_US` for English), that are used at least `review_min_frequency` times per
-billion words and that neither file lists yet. Until you move a line, the word stays a typo. Both dictionaries check the typos of
+billion words and that neither file lists yet. Until you move a line, the word stays a typo. Both dictionaries check the
+typos of
 both languages: `cos`, a typo of the Polish `coś`, is written to `out/real_en_new.txt`. A word of both languages is
 written once, to the file of the language that uses it more.
 
 Settings are optional, in `gen.toml` in the working folder; what is missing keeps the default from `gen.py`. Each one
 is described in the "Settings" section at the top of `gen.py`. A misspelled name is an error.
 
-| Setting                                                   | Meaning                                                        |
-|-----------------------------------------------------------|----------------------------------------------------------------|
-| `[word_count]`                                            | how many of the most frequent words get typos                  |
-| `[typo_count]`                                            | size of the output                                             |
-| `[weight]`                                                | how probable each kind of mistake is                           |
-| `min_word_length`, `max_word_length`                      | which words get typos                                          |
-| `letter_mistake_min_length`, `missing_letter_min_length`, `protected_first_letters` | where letter mistakes are made       |
-| `real_word_ratio`, `real_word_ratio_ralt`, `real_word_other_language` | when a typo counts as a real word                  |
-| `review_min_frequency`                                    | how frequent a word has to be to get into `out/real_*_new.txt` |
-| `ambiguity_margin`                                        | when a typo that fits two words is still corrected             |
-| `own_word_bonus`, `own_word_min_frequency`                | your vocabulary                                                |
-| `report_scales`                                           | list sizes compared in `out/report.txt`                        |
+| Setting                                                                             | Meaning                                                        |
+|-------------------------------------------------------------------------------------|----------------------------------------------------------------|
+| `[word_count]`                                                                      | how many of the most frequent words get typos                  |
+| `[typo_count]`                                                                      | size of the output                                             |
+| `[weight]`                                                                          | how probable each kind of mistake is                           |
+| `min_word_length`, `max_word_length`                                                | which words get typos                                          |
+| `letter_mistake_min_length`, `missing_letter_min_length`, `protected_first_letters` | where letter mistakes are made                                 |
+| `real_word_ratio`, `real_word_ratio_ralt`, `real_word_other_language`               | when a typo counts as a real word                              |
+| `review_min_frequency`                                                              | how frequent a word has to be to get into `out/real_*_new.txt` |
+| `ambiguity_margin`                                                                  | when a typo that fits two words is still corrected             |
+| `own_word_bonus`, `own_word_min_frequency`                                          | your vocabulary                                                |
+| `report_scales`                                                                     | list sizes compared in `out/report.txt`                        |
 
 The Polish inflection of English words (`POLISH_ENDINGS`) is in `gen.py`.
 
@@ -169,18 +171,18 @@ were added. What did not fit is written to
 
 ## Files in the working folder
 
-| File                                   | Made by                        | Read by                                      |
-|----------------------------------------|--------------------------------|----------------------------------------------|
-| `own_<name>.txt`                       | `own_words.py`                 | `gen.py`                                     |
-| `stems_en.txt`                         | `own_words.py`, you            | `gen.py`, `own_words.py`                     |
-| `gen.toml`                             | you                            | `gen.py`                                     |
-| `seed*.tsv`                            | you                            | `compile_dictionary.py`, `gen.py`, `calibrate.py` |
-| `words_pl.txt`, `words_en.txt`         | `gen.py`, you                  | `gen.py`                                     |
-| `real_pl.txt`, `real_en.txt`           | you                            | `gen.py`                                     |
-| `out/real_{pl,en}_new.txt`             | `gen.py`                       | you                                          |
-| `out/typos_{pl,en}.tsv`, `out/report.txt` | `gen.py`                    | `compile_dictionary.py` (typos)              |
-| `out/own_candidates.tsv`               | `own_words.py`                 | you                                          |
-| `out/typos_{pl,en}_rest.tsv`           | `compile_dictionary.py`        | optional, `ahk2espanso.py`                   |
+| File                                      | Made by                 | Read by                                           |
+|-------------------------------------------|-------------------------|---------------------------------------------------|
+| `own_<name>.txt`                          | `own_words.py`          | `gen.py`                                          |
+| `stems_en.txt`                            | `own_words.py`, you     | `gen.py`, `own_words.py`                          |
+| `gen.toml`                                | you                     | `gen.py`                                          |
+| `seed*.tsv`                               | you                     | `compile_dictionary.py`, `gen.py`, `calibrate.py` |
+| `words_pl.txt`, `words_en.txt`            | `gen.py`, you           | `gen.py`                                          |
+| `real_pl.txt`, `real_en.txt`              | you                     | `gen.py`                                          |
+| `out/real_{pl,en}_new.txt`                | `gen.py`                | you                                               |
+| `out/typos_{pl,en}.tsv`, `out/report.txt` | `gen.py`                | `compile_dictionary.py` (typos)                   |
+| `out/own_candidates.tsv`                  | `own_words.py`          | manual, copy the real typos into a `seed*.tsv`    |
+| `out/typos_{pl,en}_rest.tsv`              | `compile_dictionary.py` | optional, `ahk2espanso.py`                        |
 
 ## Format of the rule files
 
