@@ -87,7 +87,7 @@ def main():
                 expected = dict(rules)
                 coverage = {name: sum(expected.get(alphabet.encode(t)) == alphabet.encode(w) for t, w in rows)
                             for name, rows in seed_groups.items()}
-                print(f'{name}: budget={budget//1024} KiB; rules={len(rules)}; bytes={len(blob)}; '
+                print(f'{name}: budget={budget//1024} kB; rules={len(rules)}; bytes={len(blob)}; '
                       f'manual={len(manual)}; max_length={max_length}; skipped={skipped}; negatives={negatives}; coverage={coverage}')
                 if len(rules) - len(manual) < len(ranked):
                     try:

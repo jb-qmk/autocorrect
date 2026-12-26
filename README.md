@@ -1,469 +1,468 @@
-# International Autocorrect
+# Dictionary tools
 
-A QMK Community Module for whole-word autocorrection in multiple languages, including letters such as **ąćęłńóśżź,
-áéíóúñ, äöü** when they are entered with AltGr. Both the typo and its correction can contain international letters.
+[Wersja polska](README_PL.md)
 
-The keyboard corrects text itself, using a dictionary compiled into the firmware. No host-side application is required.
+The keyboard firmware corrects typos by itself. For that it needs a dictionary: a list of rules "typo → correct
+word". This folder holds the scripts that make the dictionary, and this file describes how to prepare one.
 
-- **International alphabets:** configure the additional letters used by your language.
-- **Multilingual dictionaries:** combine corrections for languages that share a compatible character mapping.
-- **Large dictionaries:** a binary dictionary format supporting up to 256 KiB, subject to available firmware Flash.
-- Backspace: **undo of the most recent correction**, preserving the original spelling, capitalization and separator.
-- Whole-word matching, case preservation, cursor-aware word editing and persistent on/off control.
+The scripts are made for Polish and English typed on a US layout, with the Polish letters on RightAlt. Only
+`compile_dictionary.py` does not depend on the language: for ready lists of typos the
+[module README](../README.md) is enough.
 
-For example, with the supplied Polish and English samples:
+The scripts work offline: they read local files only. The data the dictionary is made from is personal (your words,
+your typos), so keep it outside this repository, in a working folder of your own. [samples/](../samples/) is a small
+example of such a folder.
 
-| Typed     | Corrected |
-|-----------|-----------|
-| `jset`    | `jest`    |
-| `sie`     | `się`     |
-| `ąż`      | `aż`      |
-| `będize`  | `będzie`  |
-| `włąśnie` | `właśnie` |
-| `łątwo`   | `łatwo`   |
-| `równiez` | `również` |
-| `thta`    | `that`    |
-| `Bracnh`  | `Branch`  |
+## Why a personal dictionary
 
-Corrections are applied when you finish the word, for example by pressing Space or Enter.
+How many rules fit depends on the keyboard. The autocorrect built into QMK limits its dictionary to 64 kB.
+A controller with 32 kB of Flash, such as a Pro Micro, has hardly any room for a dictionary at all. The keyboards
+this module was written on have 256 kB of Flash: about 160 kB is free for the dictionary, and that holds about
+12 thousand rules (see [Dictionary capacity](../README.md#dictionary-capacity)). That is the comfortable case.
 
-Unlike [QMK's built-in Autocorrect](https://docs.qmk.fm/features/autocorrect), whose dictionary uses basic letter
-keycodes and 16-bit trie offsets, this module distinguishes ordinary letters from their AltGr variants and uses 18-bit
-offsets. Its dictionary format addresses up to 256 KiB rather than 64 KiB.
+Even then the dictionary holds a small part of what can be mistyped:
 
-## International and multilingual support
+- one word can be mistyped in more than ten ways,
+- a Polish word has between ten and several dozen forms, and each form has its own typos,
+- English comes on top of that.
 
-Polish and English are the supplied examples, not the limit of the module. You can define an alphabet for your own
-language by providing a small JSON file. The firmware does not contain language-specific spelling rules; the dictionary
-determines which words are corrected.
+Out of the 80 thousand most frequent Polish and English words `gen.py` makes over 7 million typos. With 12 thousand
+rules, one of them in six hundred gets a rule. With less Flash, fewer still.
 
-For example, you could prepare a dictionary for Spanish, a dictionary for German, or a combined English and
-another-language dictionary. The requirement is that each additional letter can be typed and emitted using a distinct
-AltGr+A–Z combination, with the corresponding Shift combination for uppercase. A compatible host input configuration is
-required; these examples do not imply that every standard national layout works unchanged.
+So the rules have to be the typos that will really happen, and that depends on the person: which words that person
+uses and which mistakes that person makes. That is why the dictionary is fitted to one person. The smaller the
+budget (`--budget` of `compile_dictionary.py`), the more this choice matters.
 
-The [supplied Polish alphabet](tools/polish.json) covers all nine additional Polish letters: ą, ć, ę, ł, ń, ó, ś, ź, ż.
-ASCII letters A–Z are built in. Other alphabets can be defined without modifying the C runtime or the dictionary
-compiler.
+## Two kinds of typos
 
-There is one configured character mapping and dictionary per firmware build.
+Everything below is built on this distinction:
 
-- Any number of languages can contribute rules provided their letters have a consistent, unambiguous representation in
-  that mapping.
-- Combining incompatible mappings, such as a conventional Latin input layout and a conventional Cyrillic Ukrainian
-  layout, is not supported.
-- Languages with letters that cannot be represented by A–Z and AltGr+A–Z need a different input model.
-- Dead keys, Compose sequences, IMEs and arbitrary Unicode input are not supported.
+- a **recorded typo** really happened and was written down,
+- a **generated typo** is a prediction of `gen.py`: it has not happened yet, but it is probable for a person who
+  makes such mistakes.
 
-## Dictionary capacity
+The dictionary holds all recorded typos and as many generated ones as fit.
 
-The following are measured serialized dictionary sizes from a real Polish/English dictionary, with 246 manual rules in
-each build. These are binary dictionary sizes, not C header file sizes or total firmware sizes.
+### Recorded typos
 
-Sizes should be treated as examples, as they depend on the specific rules and their contents.
+They are in `seed_pl.tsv` and `seed_en.tsv`. The ones this module was developed with come from two sources:
 
-| Correction rules | Dictionary size (bytes) |
-|-----------------:|------------------------:|
-|              300 |                   4,928 |
-|            1,000 |                  14,099 |
-|            5,000 |                  67,984 |
-|           11,893 |                 163,838 |
+- **A list collected by hand for a year** in
+  [typing-helpers-dyslexic](https://github.com/jbanaszczyk/typing-helpers-dyslexic): several dozen typos. Not many.
+- **Chat logs of Claude Code.** They hold what was really typed on the keyboard, mistakes included. `own_words.py`
+  finds in them the words that look like typos. After a review by hand about a hundred per language are left.
 
-The 11,893-rule dictionary was built into firmware images of 233,416 bytes for the Keychron K1 V6 and 236,978 bytes for
-the K1 Pro, both with 256 KiB of Flash. The K1 V6 image was also successfully downloaded using its DFU bootloader.
+Another source can be the history of ChatGPT; its export takes a few days to arrive.
 
-The number of rules that fit depends on their contents and shared trie paths. Set `--budget` to the space available for
-the dictionary on your target, after accounting for the rest of the firmware. The 256 KiB limit is a property of the
-dictionary format, not a minimum MCU Flash requirement.
+Together that is a few hundred typos. Far from real statistics, but the data is real.
 
-## Quick start
+One line is a typo, the correct word and the kind of mistake, separated by tabs:
 
-You need a working QMK build environment, a target with memory-mapped Flash (such as an ARM MCU), Community Modules API
-1.1.3 or later, and Python 3. AVR targets are not supported by the current firmware implementation. The compiler uses
-only the Python standard library.
-
-### 1. Install the module
-
-From the root of your QMK userspace (or QMK firmware tree, if you keep your keymap there):
-
-```sh
-mkdir -p modules/jbanaszczyk
-git clone https://github.com/jb-qmk/autocorrect.git modules/jbanaszczyk/autocorrect
+```text
+mozę	może	shift
 ```
 
-Add `jbanaszczyk/autocorrect` to the `modules` array in your `keymap.json`:
+The kinds of mistake:
 
-```json
-{
-  "modules": [
-    "jbanaszczyk/autocorrect"
-  ]
-}
+| Name     | What happened                                 | Example                |
+|----------|-----------------------------------------------|------------------------|
+| `swap`   | two neighbouring letters in the wrong order   | `jset` → jest          |
+| `miss`   | a letter left out                             | `kokretny` → konkretny |
+| `extend` | RightAlt held for the next letter too         | `włąśnie` → właśnie    |
+| `drop`   | one Polish letter typed without RightAlt      | `równiez` → również    |
+| `strip`  | all Polish letters typed without RightAlt     | `sie` → się            |
+| `shift`  | RightAlt held for the next letter instead     | `mozę` → może          |
+| `vowel`  | a typed for e, or e for a                     | `tamplate` → template  |
+| `double` | a letter typed twice                          | `weersji` → wersji     |
+| `insert` | a neighbouring key pressed as well            | `froim` → from         |
+| `subst`  | a neighbouring key pressed instead            | `znowi` → znowu        |
+
+Two mistakes in one word are written as `swap,double`. When the kind is unknown: `manual`.
+
+Recorded typos are used twice:
+
+1. All of them are compiled into the dictionary, always.
+2. `calibrate.py` counts from them how probable each kind of mistake is. The result is the `[weight]` table in
+   `gen.toml`. With a few hundred typos the weights of the frequent kinds are reliable; the weights of the rare
+   kinds are approximate.
+
+### Generated typos
+
+Recorded typos are too few to fill the dictionary. `gen.py` generates the rest:
+
+1. It takes the most frequent Polish and English words: 60 000 and 20 000 by default.
+2. In every word it makes every mistake of the table above, in every possible place. The word "może" gives `mżoe`,
+   `moze`, `mozę`, `możę` and more.
+3. It drops the typos that must not be corrected (the list is below).
+4. It gives each remaining typo a score: frequency of the word × weight of the kind of mistake. `jset` has a high
+   score, because "jest" is one of the most frequent words and swapping two letters is a frequent mistake.
+5. It sorts the typos, the highest score first, and writes the best ones to `out/typos_pl.tsv` and
+   `out/typos_en.tsv`: 32 000 and 8 000 by default.
+
+The first letter of a word is never changed. In a short word only RightAlt mistakes are made.
+
+**Where the words and their frequencies come from:**
+
+- `wordfreq` is a ready list: a word and how often it occurs in Wikipedia, news, books and forums. It is general. It
+  knows nothing about the vocabulary of a programmer.
+- `own_<name>.txt` holds your own words, counted by `own_words.py` from text you typed. A word found there gets
+  a higher frequency. Every source (a machine, another chat) has its own file, and `gen.py` adds them all up.
+- `words_pl.txt` and `words_en.txt` list the words for which `gen.py` generates typos. `gen.py` creates them. You can
+  delete a word there or add one.
+
+**Which typos are never corrected.** A correction that changes a good word into another word is worse than no
+correction. `gen.py` drops a generated typo when it:
+
+- is an ordinary word: `form` is "from" with two letters swapped, but it is a word,
+- is a word of the other language: `jets` is the Polish "jest" with two letters swapped, but it is an English word,
+- is a Polish form of an English word: "tasków", "commitem". Such words are listed in `stems_en.txt`, once, without
+  endings: `task` covers all its forms,
+- is listed in `real_pl.txt` or `real_en.txt`. These are correct words that look like a typo of another word:
+  `naprawę` is "naprawdę" with one letter missing. You keep these lists by hand, as described below,
+- fits several words: `taks` may be a typo of "task", "tasks" or "takes", so a correction would be a guess,
+- is corrected to a different word in each language: `tylo` is "tylko" in Polish and "typo" in English.
+
+Polish words without their Polish letters ("moze", "jesli") are judged less strictly. They are frequent on the web,
+so they look like ordinary words, and they are the typos that most need correcting. The thresholds are in
+`gen.toml`, each with a comment.
+
+These rules are general, and mistakes are personal. If you really type `jets` for "jest" or `tylo` for "tylko",
+write that typo into `seed_*.tsv`. A recorded typo is compiled into the dictionary whatever the rules say.
+
+## Diagram
+
+```mermaid
+flowchart TD
+    LIST["list collected by hand"] --> SEED
+    LOGS["chat logs"] -->|candidates, reviewed by hand| SEED
+    LOGS --> OWN["own words<br>own_*.txt"]
+    SEED["RECORDED TYPOS<br>seed_*.tsv"] --> WEIGHTS["weights of the kinds of mistake<br>gen.toml"]
+    WEIGHTS --> GEN
+    OWN --> GEN
+    WF["word frequencies<br>wordfreq"] --> GEN
+    GEN["GENERATED TYPOS<br>out/typos_*.tsv"] -->|as many as fit| FW
+    SEED -->|all| FW["dictionary in the firmware<br>autocorrect_dictionary.h"]
+    GEN -->|the rest| REST["AutoHotkey, Espanso<br>out/typos_*_rest.tsv"]
 ```
 
-Keep your existing module entries. Do not enable the built-in QMK Autocorrect feature alongside this module.
+## What is compiled into the firmware
 
-### 2. Generate a sample dictionary
+`compile_dictionary.py` fills the dictionary in this order:
 
-The module expects `private/autocorrect_dictionary.h` in an existing compiler include directory. In a userspace with a
-user directory named `jbanaszczyk`, the following commands generate that file directly from the supplied samples.
+1. all recorded typos (option `--manual`),
+2. generated typos (option `--ranked`), the highest score first, until the room runs out. The number after the
+   colon sets the proportion: in `samples/run.sh` three Polish typos to one English.
 
-Run from the root of the userspace containing `modules/` and `users/`:
+What is left to look at afterwards:
+
+- `out/dictionary.tsv`: what was compiled into the dictionary, in the order it was added,
+- `out/typos_*_rest.tsv`: the generated typos that did not fit. `ahk2espanso.py` converts them to AutoHotkey or
+  Espanso,
+- `out/report.txt`: a check. How many of the recorded typos `gen.py` would have generated by itself, and why it did
+  not generate the rest.
+
+## Edits by hand and their effect
+
+| File                           | Line                       | Effect                                                    |
+|--------------------------------|----------------------------|-----------------------------------------------------------|
+| `seed_pl.tsv`, `seed_en.tsv`   | typo, word, kind           | the firmware always corrects this typo                    |
+| `real_pl.txt`, `real_en.txt`   | word                       | `gen.py` never makes a typo out of this word              |
+| `real_pl.txt`, `real_en.txt`   | `#word`                    | the word stays a typo, `gen.py` does not ask again        |
+| `stems_en.txt`                 | English word               | its Polish forms are never typos                          |
+| `stems_en.txt`                 | `#word`                    | switched off, `own_words.py` does not add it again        |
+| `words_pl.txt`, `words_en.txt` | word                       | `gen.py` generates the typos of this word                 |
+| `words_pl.txt`, `words_en.txt` | deleted line, `#word`      | no generated rule corrects a typo to this word            |
+| `own_<NAME>.txt`               | not edited by hand         | how often each of your own words is used                  |
+
+- **`seed_*.tsv` wins over everything.** Its rules are added to the dictionary before the generated ones, also when
+  the typo is listed in `real_*.txt`. A wrong line (a typo longer than `--max-length`, a letter outside the
+  alphabet, two different corrections of one typo) stops `compile_dictionary.py` with a message.
+- **`real_*.txt` works for both languages.** A word listed in either file is a typo of neither a Polish nor an
+  English word.
+- **`stems_en.txt`**: the forms are made from the endings in `POLISH_ENDINGS` in `gen.py` (`task` → "tasków",
+  "taskiem"). `own_words.py` does not list such forms in `out/own_candidates.tsv` either.
+- **`own_<NAME>.txt`** is written by `own_words.py`. Every use of a word adds `own_word_bonus` to its frequency, so
+  one line edited by hand changes almost nothing. What matters is a new large source of text: the logs of another
+  machine, a ChatGPT export.
+
+What to run after a change:
+
+- `seed_*.tsv`: `compile_dictionary.py`. After many new lines `calibrate.py` first, because the weights are counted
+  from `seed_*.tsv` only.
+- `real_*.txt`, `stems_en.txt`, `words_*.txt`, `own_<NAME>.txt`: `gen.py`, then `compile_dictionary.py`.
+- A `#word` line in `real_*.txt`: nothing.
+
+## What to do when...
+
+The steps are in `run.sh`, in the order they are run. Usually they are run one at a time, so the ones not needed are
+commented out. The file is also a cheat sheet: it shows what comes after what.
+
+The scripts read and write in the current directory, that is in the working folder. Their arguments are described
+in the [Script reference](#script-reference).
+
+### ...the firmware does not correct a typo you make
+
+Add it to `seed_pl.tsv` or `seed_en.tsv` and run `compile_dictionary.py`. `gen.py` does not have to run again:
+recorded typos are always compiled into the dictionary.
+
+### ...the firmware corrects a good word
+
+On the spot: Backspace undoes the correction. For good: find the rule in `out/dictionary.tsv` and remove its cause.
+
+- An English word with a Polish ending: add the English word to `stems_en.txt`.
+- The rule comes from `seed_*.tsv`: delete that line.
+- The corrected word is a good word that only resembles another one: add it to `real_pl.txt` or `real_en.txt`.
+- No typo should ever be corrected to that word: delete the word from `words_*.txt`.
+
+Then run `gen.py` and `compile_dictionary.py`.
+
+### ...`gen.py` has finished
+
+Go through `out/real_pl_new.txt` and `out/real_en_new.txt`. They hold the generated typos that a spelling
+dictionary (Morfeusz for Polish, Hunspell for English) knows as correct words, the most frequent first:
+
+```text
+naprawę	4365	# -> naprawdę (miss)
+```
+
+Columns: the word, how often it is used, what the firmware would correct it to. Move each line to `real_pl.txt` or
+`real_en.txt`:
+
+- unchanged, when it is a good word. `gen.py` stops making a typo out of it,
+- with `#` in front, when it is a typo after all (`#tez`). It stays a typo, and `gen.py` does not ask about it
+  again.
+
+A line left in `out/` changes nothing: the word is still a typo and is listed again by the next run. Words rarer
+than `review_min_frequency` of `gen.toml` are not listed. Both spelling dictionaries check the typos of both
+languages: `cos` (from the Polish "coś") is written to `out/real_en_new.txt`.
+
+### ...there are new chat logs
+
+Run `own_words.py`. Two of the three things it writes need a review by hand:
+
+- it adds the new words to `own_<NAME>.txt`. Nothing to review,
+- it appends to `stems_en.txt` the English words it found with Polish endings. **Check what it appended.** Put `#`
+  in front of a wrong word,
+- it writes `out/own_candidates.tsv`. **Go through it.** Copy the real typos to `seed_*.tsv`.
+
+Two things that are easy to forget:
+
+- `out/own_candidates.tsv` is overwritten by every run. Notes written into it are lost.
+- Claude Code deletes old chat logs after 30 days. `"cleanupPeriodDays": 3650` in `~/.claude/settings.json` keeps
+  them longer.
+
+### ...there are many new recorded typos
+
+Run `calibrate.py` and copy the weights it prints into `gen.toml`. Then run `gen.py` and `compile_dictionary.py`.
+Not worth it after a few new typos.
+
+### ...you move to another computer
+
+Take `seed_*.tsv`, `own_*.txt`, `stems_en.txt`, `real_*.txt`, `gen.toml`, `run.sh`, and `words_*.txt` if you edited
+them by hand. `dict/` and `out/` are made again.
+
+## Pitfalls
+
+- **A common typo looks like a word.** `commited` is so widespread that the `wordfreq` list has it. Used in your own
+  texts, it gains frequency like any known word. `gen.py` then takes it for a real word and generates no correction
+  to "committed". Write such typos into `seed_*.tsv`.
+- **More generated typos help little.** Real typos are typos of rare words, and those words are far down the
+  ranking. That is why recorded typos are always compiled into the dictionary and do not compete with the generated
+  ones.
+
+## Files in the working folder
+
+| File                              | What it is                                    | Written by                       | Read by                                           |
+|-----------------------------------|-----------------------------------------------|----------------------------------|---------------------------------------------------|
+| `seed_pl.tsv`, `seed_en.tsv`      | recorded typos                                | you                              | `compile_dictionary.py`, `gen.py`, `calibrate.py` |
+| `own_<NAME>.txt`                  | own words with counts                         | `own_words.py`                   | `gen.py`                                          |
+| `stems_en.txt`                    | English words used with Polish endings        | `own_words.py` appends, you      | `gen.py`, `own_words.py`                          |
+| `real_pl.txt`, `real_en.txt`      | words that are never typos                    | you                              | `gen.py`                                          |
+| `gen.toml`                        | settings                                      | you                              | `gen.py`                                          |
+| `run.sh`                          | the steps, in the order they are run          | you                              |                                                   |
+| `words_pl.txt`, `words_en.txt`    | words for which typos are generated           | `gen.py` appends, you            | `gen.py`                                          |
+| `dict/`                           | word frequencies exported from `wordfreq`     | `gen.py`                         | `gen.py`, `own_words.py`                          |
+| `out/typos_{pl,en}.tsv`           | generated typos                               | `gen.py`                         | `compile_dictionary.py`                           |
+| `out/real_{pl,en}_new.txt`        | generated typos that are words, to be decided | `gen.py`                         | you                                               |
+| `out/report.txt`                  | check against the recorded typos              | `gen.py`                         | you                                               |
+| `out/own_candidates.tsv`          | probable typos found in the imported text     | `own_words.py`                   | you                                               |
+| `out/dictionary.tsv`              | the rules of the dictionary                   | `compile_dictionary.py`          | you                                               |
+| `out/typos_{pl,en}_rest.tsv`      | generated typos that did not fit              | `compile_dictionary.py`          | optional, `ahk2espanso.py`                        |
+
+`dict/`, `out/` and unedited `words_*.txt` can be deleted at any time: the scripts make them again.
+
+## What is private
+
+Do not publish your working folder without thinking about it:
+
+- `own_*.txt` and `out/own_candidates.tsv` are made from private conversations. A list of words gives away the names
+  of projects and people.
+- `seed_*.tsv` usually come from the same conversations.
+- `autocorrect_dictionary.h` contains all recorded typos.
+
+Only the small examples in [samples/](../samples/) are distributed with the module.
+
+## Script reference
+
+The packages in `requirements.txt` are needed by `gen.py` (`wordfreq` only for the first export of the frequencies;
+`morfeusz2` and `spylls` are spelling dictionaries that work offline) and by `ahk2espanso.py` (`pyyaml`).
+
+### `own_words.py`: your vocabulary
 
 ```sh
-mkdir -p users/jbanaszczyk/private
-cd modules/jbanaszczyk/autocorrect/tools
-python3 ./compile_dictionary.py \
-    --layout ./polish.json \
-    --manual ../samples/seed_pl.tsv \
-    --manual ../samples/seed_en.tsv \
-    --ranked ../samples/typos_pl.tsv:4 \
-    --ranked ../samples/typos_en.tsv:1 \
-    --budget 4096 \
+python3 $TOOLS/own_words.py --name NAME --source claude|chatgpt [--path DIR]
+```
+
+Imports text you typed yourself. The more text, the better. `--name` identifies the source, for example a machine
+or a chat: one source, one `own_<NAME>.txt`.
+
+| `--source` | Reads                                                                              |
+|------------|------------------------------------------------------------------------------------|
+| `claude`   | Claude Code logs: `~/.claude/projects/*/*.jsonl`, or `DIR/*/*.jsonl` with `--path` |
+| `chatgpt`  | an unpacked ChatGPT export: `DIR/conversations.json`. `--path` is required         |
+
+From both sources only the messages of the user are read. Pasted text, code, paths, voice messages and word lists
+are skipped.
+
+Writes:
+
+- `own_<NAME>.txt`: each word and how many times it was typed. A rerun keeps the larger of the old and the new
+  count of each word.
+- `stems_en.txt`: English words found with Polish endings (`task`, found as `tasków`). Only appended to.
+- `out/own_candidates.tsv`: unknown words one mistake away from a known word. Columns: how many times typed, typo,
+  guessed word, kind of mistake, language of the guess, log10 of the frequency of the guess. No script reads this
+  file.
+
+Another source of text (e-mail, notes, another chat) is added in `own_words.py`: it is a function that yields the
+text of each message, registered in `SOURCES`. `read_claude_messages()` is the example to copy. The text must be
+typed by you: quoted and pasted text adds the words and typos of other people.
+
+### `calibrate.py`: weights of the kinds of mistake
+
+```sh
+python3 $TOOLS/calibrate.py
+```
+
+Reads `seed*.tsv`. Prints one table per language and one for both languages together:
+
+```text
+seed en + pl (the weights are shared by both languages): 334 typos, not modelled 10%
+  kind    made share weight
+  miss     103  31%   1.07
+  swap      84  25%   1.00
+  extend    19   6%   4.05
+```
+
+- `made`: how many of the recorded typos are mistakes of this kind,
+- `weight`: how probable one typo of this kind is, compared with `swap`. It is `made` divided by the number of typos
+  of this kind that `gen.py` makes out of the same words, and then divided by the same ratio for `swap`,
+- `not modelled`: recorded typos that `gen.py` makes with none of its kinds of mistake.
+
+The last column of the last table is copied by hand into `[weight]` in `gen.toml`.
+
+### `gen.py`: generated typos
+
+```sh
+python3 $TOOLS/gen.py          # several minutes
+```
+
+Reads `gen.toml`, `own_*.txt`, `stems_en.txt`, `words_*.txt`, `real_*.txt` and `seed*.tsv`. The first run exports
+the word frequencies from the `wordfreq` package to `dict/`.
+
+Writes:
+
+- `out/typos_pl.tsv`, `out/typos_en.tsv`: typo, word, kind of mistake, the highest score first.
+- `words_pl.txt`, `words_en.txt`: the words for which typos are generated. Created when missing. Later `gen.py` only
+  appends to them, when `word_count` grows, so they can be edited by hand.
+- `out/real_pl_new.txt`, `out/real_en_new.txt`: generated typos that a spelling dictionary knows as words. A word of
+  both languages is written once, to the file of the language that uses it more.
+- `out/report.txt`: a check of the result against the recorded typos.
+
+`gen.py` only reads `real_pl.txt` and `real_en.txt`.
+
+Settings are optional, in `gen.toml` in the working folder. A missing setting keeps the default written in `gen.py`.
+A misspelled name is an error. [samples/gen.toml](../samples/gen.toml) lists every setting with a comment and an
+example.
+
+| Setting                                    | Meaning                                                               |
+|--------------------------------------------|-----------------------------------------------------------------------|
+| `[word_count]`                             | for how many of the most frequent words typos are generated           |
+| `[typo_count]`                             | how many typos are written to `out/typos_*.tsv`                       |
+| `[weight]`                                 | how probable each kind of mistake is                                  |
+| `min_word_length`, `max_word_length`       | length of the words for which typos are generated                     |
+| `letter_mistake_min_length`                | in a shorter word only RightAlt mistakes are made                     |
+| `missing_letter_min_length`                | in a shorter word no letter is left out                               |
+| `protected_first_letters`                  | how many letters at the start of a word are never changed             |
+| `real_word_ratio`, `real_word_ratio_ralt`  | how frequent a typo has to be to count as a word                      |
+| `real_word_other_language`                 | how frequent it has to be to count as a word of the other language    |
+| `review_min_frequency`                     | how frequent a word has to be to be listed in `out/real_*_new.txt`    |
+| `ambiguity_margin`                         | when a typo that fits two words is still corrected                    |
+| `own_word_bonus`, `own_word_min_frequency` | how much a word of `own_*.txt` gains                                  |
+| `report_scales`                            | list sizes compared in `out/report.txt`                               |
+
+### `compile_dictionary.py`: the dictionary
+
+```sh
+python3 $TOOLS/compile_dictionary.py \
+    --layout $TOOLS/polish.json \
+    --manual seed_pl.tsv --manual seed_en.tsv \
+    --ranked out/typos_pl.tsv:3 --ranked out/typos_en.tsv:1 \
     --max-length 20 \
-    --output ../../../../users/jbanaszczyk/private/autocorrect_dictionary.h
+    --output /path/to/userspace/users/<name>/private/autocorrect_dictionary.h \
+    --list out/dictionary.tsv \
+    --rest-dir out
 ```
 
-Replace `jbanaszczyk` in the output path with your userspace name. If your keymap does not use a `users/<name>/`
-directory, put the header in `private/` under another directory already on the compiler's include path. No custom
-include-name macro is required. The dictionary header is mandatory; a build without it fails.
+All options are described in the [module README](../README.md#compiler-options).
 
-Expected compiler output:
-
-```text
-35 rules (10 manual, 25 ranked), 491 bytes, 0 unsupported ranked rules
-  typos_pl.tsv ranked #20: równiże -> również
-  typos_en.tsv ranked #5: hvae -> have
-```
-
-The sample is intentionally small so you can test the entire installation before preparing your own dictionary.
-
-### 3. Compile, flash and try it
-
-Assign `ACX_TOG` to a convenient key in your keymap. Build and flash your firmware using your usual QMK commands. Type
-one of the examples at the top of this README followed by Space or Enter.
-
-Autocorrect is enabled by default after EEPROM initialization. Toggle it off and on to compare the original and
-corrected text. The enabled state persists across restarts.
-
-## Prepare your own dictionary
-
-The compiler accepts two kinds of input: manual rules, which you want to keep, and ranked rules, from which it selects
-as many as fit the configured limits. You can use either or both. The files in [samples/](samples/) are small examples,
-not a comprehensive or validated spelling dictionary. Review them for your own language mix and vocabulary.
-
-### Define your language alphabet
-
-A–Z are built in. The JSON file maps additional lowercase letters to the A–Z keycodes that produce them with AltGr. For
-example, `"ą": "a"` means AltGr+A produces `ą`; `"ź": "x"` means AltGr+X produces `ź`.
-
-Use [tools/polish.json](tools/polish.json) as an example when defining the alphabet of another language. Every extra
-character must have a unique underlying A–Z key. The mapping must agree with the host input configuration for both
-typing and applying corrections.
-
-### Rule files
-
-Manual and ranked rules use the same format. Each UTF-8 line contains a typo, its replacement and the kind of mistake,
-separated by tabs or spaces. For example:
-
-```text
-będize	będzie	swap
-jesłi	jeśli	shift
-ąż	aż	extend
-bracnh	branch	swap
-```
-
-Both words must be lowercase. Blank lines and `#` comments are allowed.
-
-The kind of mistake is a label of your choice, or several separated by commas (`swap,double`). It may be left out,
-which means `manual`. The compiler requires the column layout but does not use the label; it is there for tools that
-group rules by category.
-
-### Manual rules
-
-See [seed_pl.tsv](samples/seed_pl.tsv) and [seed_en.tsv](samples/seed_en.tsv). Use `--manual` once per file; all manual
-rules take precedence over ranked rules with the same typo. Conflicting manual corrections are rejected. All manual
-rules must fit the limits.
-
-Manual files may contain words in any language representable by the configured alphabet. There is no need to separate
-them by language unless it helps you maintain them.
-
-### Ranked rules
-
-See [typos_pl.tsv](samples/typos_pl.tsv) and [typos_en.tsv](samples/typos_en.tsv). Use `--ranked` once per file, with
-the most important rules first in each file.
-
-With several ranked files, a share after the file name sets how they are mixed: `--ranked typos_pl.tsv:4
---ranked typos_en.tsv:1` takes four rules from the first file, then one from the second, and repeats. The share
-defaults to 1. If a file runs out, the rest of the others is used. Interleaving is applied before selection, so
-duplicates, manual overrides and size limits can change the final ratio. It is a priority policy, not language
-detection.
-
-The compiler does not generate typos or check whether a rule could change a valid word in another language; curate
-your rules accordingly.
-
-If you want to generate ranked rules instead of writing them by hand, [tools/](tools/README.md) also contains a
-generator of typo lists from word frequencies (`gen.py`, tuned for Polish and English) and helper scripts around it.
-It is optional: the compiler only needs the rule files.
-
-### Compiler options
-
-| Option                  | Meaning                                                                                                           |
-|-------------------------|-------------------------------------------------------------------------------------------------------------------|
-| `--layout FILE`         | Required JSON alphabet mapping.                                                                                   |
-| `--manual FILE`         | Mandatory rules; repeat for additional files.                                                                     |
-| `--ranked FILE[:SHARE]` | Rules to choose from, best first; repeat for additional files. `SHARE` sets the interleaving, default 1.          |
-| `--budget BYTES`        | Maximum serialized QMK dictionary size; default 163840 (160 KiB). Choose a budget that fits your target firmware. |
-| `--nwords N`            | Maximum total number of rules, including manual rules, not distinct replacement words. Optional.                  |
-| `--max-length N`        | Maximum typo length tracked by the runtime; default 16. The generated header carries this value.                  |
-| `--output FILE`         | Generated QMK C header.                                                                                           |
-| `--list FILE`           | TSV of the rules in the dictionary (typo, correction, kind of mistake), in the order they were added: manual rules first. |
-| `--rest-dir DIR`        | Folder for the ranked rules left out of the dictionary, as TSV.                                                   |
-
-At least one of `--output`, `--list` and `--rest-dir` is required. Missing output folders are created.
-
-The compiler reports the selected rule count, manual/ranked breakdown, serialized size, unsupported ranked entries and
-the last selected rank in each ranked file. Unsupported or overlength manual entries cause an error; unsupported
-ranked entries are skipped.
-
-### Rules left out of the dictionary
-
-The ranked rules that did not fit into the firmware can be handed to a host tool. `--rest-dir DIR` writes one TSV file
-per ranked file, named after it (`typos_pl.tsv` gives `typos_pl_rest.tsv`), with the same three columns in the original
-order. `tools/ahk2espanso.py` converts it to AutoHotkey hotstrings or an Espanso match file. Rules compiled into the dictionary, manual ones included, are not repeated there. A typo found
-in several ranked files is written to the first of them only.
+### `ahk2espanso.py`: typo lists for the computer
 
 ```sh
-python3 ./compile_dictionary.py \
-    --layout ./polish.json \
-    --manual ../samples/seed_pl.tsv \
-    --manual ../samples/seed_en.tsv \
-    --ranked ../samples/typos_pl.tsv:4 \
-    --ranked ../samples/typos_en.tsv:1 \
-    --nwords 20 \
-    --rest-dir ./out
+python3 $TOOLS/ahk2espanso.py --input out/typos_pl_rest.tsv --output typos_pl.ahk
+python3 $TOOLS/ahk2espanso.py --input my_old_list.ahk --output seed_candidates.tsv
 ```
 
-These files are optional; the firmware does not use them. Keep personal dictionary inputs and generated private
-headers outside the public module repository. Only the sample data is distributed here.
+Converts between TSV, AutoHotkey hotstrings (`.ahk`) and Espanso matches (`.yml`), in any direction. The format is
+taken from the file extension. Only plain "word → word" rules are supported; anything else in the input is an
+error.
 
-## Behavior
+## File formats
 
-The runtime tracks the current word, its cursor position, and the uppercase state of each letter. Backspace and Delete
-edit the tracked word; Left and Right move within it. A match is attempted only at the end of the word on a recognized
-separator. The unchanged common prefix is retained, and the keyboard sends the necessary Backspace taps and replacement
-suffix before allowing the separator to continue through QMK.
+### Typo lists
 
-- Lowercase, initial uppercase and all-uppercase words are supported; mixed-case words are left unchanged.
-- Space, Enter, unshifted Tab, unshifted hyphen and common punctuation trigger a lookup. Shifted digit keys are treated
-  as punctuation.
-- Other non-letter keypresses, including digits, function keys and shortcuts, establish a new tracking boundary without
-  a lookup. Modifier and standard layer-switch keys are transparent. Editing beyond the tracked word also establishes a
-  new boundary.
-- A word that exceeds the configured maximum length is invalidated. Caps Word and host Caps Lock suspend correction. A
-  separator entered inside the word does not trigger a replacement.
-- While the word is invalidated, Backspace, Delete, Left and Right do not resume tracking, because the text around the
-  cursor is unknown. Tracking resumes at the next separator or other boundary key.
-- Keys may overlap. The modifiers of a still-held `ALGR(x)` or `S(x)` keycode are not applied to the next key, just as
-  the host does not see them.
-- The module preserves modifier state across a correction, including One Shot modifiers.
+`seed*.tsv` and `out/typos_*.tsv` have three columns separated by tabs: typo, correct word, kind of mistake.
 
-The keyboard sees key events, not the contents of the host's document. External mouse navigation and text inserted
-outside the observed QMK pipeline can make the tracked word differ from the document. The permissive boundary heuristic
-is intentional; a boundary is not proof of the actual cursor position. Custom integrations can use the hooks described
-below.
-
-### Held keys and host auto-repeat
-
-The host repeats a held key, and the keyboard cannot see those repeats. A key held longer than
-`AUTOREPEAT_SUSPECTED_AFTER_MS` is therefore assumed to be repeating:
-
-- a held letter, Backspace, Delete, Left or Right invalidates the tracked word until the next boundary;
-- a held separator only cancels a pending undo, since the cursor still follows a separator.
-
-Modifier and layer-switch keys can be held for any length of time. The default is 200 ms. Set it below the shortest
-key-repeat delay used on your hosts, in the `config.h` of your keymap or userspace; the shortest Windows setting is
-about 250 ms.
-
-```c
-#define AUTOREPEAT_SUSPECTED_AFTER_MS 200
+```text
+mozę	może	shift
 ```
 
-A key released between the threshold and the actual repeat delay costs at most the correction of that one word.
+### Word lists
 
-### Undo a correction
+`words_*.txt`, `real_*.txt` and `stems_en.txt` share one format (`read_word_list()` in `gen.py`). One word per line;
+columns are separated by any number of spaces or tabs:
 
-Press Backspace immediately after a correction to restore the original word, including its capitalization and the
-separator that followed it.
-
-For example, `ąż` followed by Space becomes `aż `. Pressing Backspace restores `ąż `. Likewise `ąż,` becomes `aż,` and
-Backspace restores `ąż,`.
-
-Modifier and transparent layer-switch keys do not invalidate undo. Any other keypress cancels it, and so does holding
-the separator long enough to auto-repeat.
-
-Corrections triggered by Enter or Tab are not undoable. Editors respond to these keys with edits of their own, such as
-indentation or an accepted completion, so a single Backspace does not take them back.
-
-## Controls and API
-
-| Keycode   | Action                  |
-|-----------|-------------------------|
-| `ACX_ON`  | Enable autocorrection.  |
-| `ACX_OFF` | Disable autocorrection. |
-| `ACX_TOG` | Toggle autocorrection.  |
-
-The enabled state is stored in the module's EEPROM datablock. It defaults to enabled after initialization, and is
-written only on a state change. Enabling starts a new tracked word immediately.
-
-For programmatic control, include `autocorrect.h`:
-
-```c
-void ac_on(void);
-void ac_off(void);
-void ac_toggle(void);
-bool ac_is_enabled(void);
-void ac_reset(void);
+```text
+word
+word 1234
+word 1234  # comment
+#word 1234 # comment
+# word
+# Any other text
 ```
 
-`ac_reset()` invalidates the tracked word and any pending undo without changing the enabled state. Call it when another
-feature changes host text or the input context in a way the module cannot observe. The module also invalidates the word
-on its suspend-wakeup hook.
+A number may follow the word and a `#` comment may end the line; the scripts ignore both. `#` in front of the word,
+with or without spaces after it, switches the word off. What that means depends on the file: no typos are generated
+for the word (`words_*.txt`), the word stays a typo (`real_*.txt`), the word is not proposed again (`stems_en.txt`).
+Any other line starting with `#` is a comment. A line that is neither is an error.
 
-### Optional integration hooks
+## Other languages
 
-Most keymaps do not need either hook.
+`compile_dictionary.py` works with any alphabet, see
+[Define your language alphabet](../README.md#define-your-language-alphabet). The generator is written for Polish and
+English. For another language these parts of `gen.py` have to change:
 
-```c
-void ac_track_letter(uint16_t keycode, bool shifted);
-bool ac_is_transparent_keycode(uint16_t keycode);
-```
-
-`ac_track_letter()` records a letter produced outside normal event processing, for example by a custom combo calling
-`tap_code()` or `tap_code16()`. It accepts a basic or AltGr-encoded letter keycode and its effective uppercase state. It
-does not send anything to the host. Call it once for each emitted letter, in output order, only if those letters are not
-already observed through the normal pipeline.
-
-Override the weak `ac_is_transparent_keycode()` only if a custom keycode must be ignored without clearing the word, for
-example a private layer-switch key used to enter international letters. Standard modifier and layer-switch events
-already have this treatment.
-
-## Integration with Myszałek
-
-[Myszałek](https://github.com/jb-qmk/qmk) is the external userspace in which this module was developed. The following
-illustrates integration with a custom keymap; none of these additional hooks is required for a conventional AltGr
-keymap.
-
-### Module order
-
-In `layouts/tkl_ansi/jbanaszczyk/keymap.json`, keep the modifier-changing module before Autocorrect and the
-separator-intercepting module after it. In this userspace the relevant entries are:
-
-```json
-[
-  "dave-thompson/dropshift",
-  "jbanaszczyk/autocorrect",
-  "jbanaszczyk/chat_mode"
-]
-```
-
-Preserve all other entries in your actual `modules` array. The order lets Autocorrect see the effective modifiers and
-process Enter before Chat Mode can consume it.
-
-### Custom AltGr layer key
-
-In `layouts/tkl_ansi/jbanaszczyk/keymap.c`, `RA_LAYER` changes the layer rather than typing a character. The module must
-not treat it as a new word boundary:
-
-```c
-#ifdef COMMUNITY_MODULE_AUTOCORRECT_ENABLE
-#include "autocorrect.h"
-
-bool ac_is_transparent_keycode(uint16_t keycode) {
-    return keycode == RA_LAYER;
-}
-#endif
-```
-
-### Custom digraphs
-
-If `users/jbanaszczyk/digraphs.c` emits `sz` or `cz` through a combo action rather than normal key events, report each
-emitted letter. For the existing `digraph(uint8_t first)` handler:
-
-```c
-static void digraph(uint8_t first) {
-    const uint8_t mods = get_mods();
-    const uint8_t weak_mods = get_weak_mods();
-#ifdef COMMUNITY_MODULE_AUTOCORRECT_ENABLE
-    uint8_t effective = mods | weak_mods;
-#ifndef NO_ACTION_ONESHOT
-    effective |= get_oneshot_mods();
-#endif
-    ac_track_letter(first, (effective & MOD_MASK_SHIFT) != 0);
-#endif
-    tap_code(first);
-    del_mods(MOD_MASK_SHIFT);
-    del_weak_mods(MOD_MASK_SHIFT);
-#ifdef COMMUNITY_MODULE_AUTOCORRECT_ENABLE
-    ac_track_letter(KC_Z, false);
-#endif
-    tap_code(KC_Z);
-    set_mods(mods);
-    set_weak_mods(weak_mods);
-    send_keyboard_report();
-}
-```
-
-Include `autocorrect.h` under `COMMUNITY_MODULE_AUTOCORRECT_ENABLE` in that file. This example preserves the existing
-digraph behavior and only adds observation of its output.
-
-### Reset transient input state
-
-Include the same header in `users/jbanaszczyk/jbanaszczyk.c` and add the following to the existing
-`reset_transient_state()`:
-
-```c
-#ifdef COMMUNITY_MODULE_AUTOCORRECT_ENABLE
-    ac_reset();
-#endif
-```
-
-The dictionary stays in `users/jbanaszczyk/private/autocorrect_dictionary.h`. A public userspace build that does not
-contain a dictionary must omit the module; the module has no dictionary-free mode.
-
-## Dictionary format
-
-The compiled dictionary is a byte array in Flash. The compiler encodes lowercase A–Z as symbols 1–26 and the
-corresponding AltGr variants as 27–52. The matcher receives the encoded word in writing order, without a terminator. It
-requires a complete match and returns the number of characters to erase and a view of the replacement suffix.
-
-The dictionary uses a reverse radix trie. A node header uses bit 7 for the terminal flag, bit 6 for a compressed unary
-path and bits 0–5 for the path or branch count. A terminal stores the Backspace count, suffix length and suffix symbols.
-A terminal may also have children. Unary paths store the symbols followed by the child node. Branch entries are three
-little-endian bytes: six low bits for the symbol and eighteen high bits for the absolute child offset. The root is at
-offset zero, and the format supports up to 262144 bytes. Available firmware Flash may impose a smaller limit.
-
-The C matcher (`dictionary.c`, `dictionary.h`) is independent of QMK and reads the dictionary using ordinary memory
-accesses.
-
-## Tests
-
-From the module root, the dictionary matcher and the runtime can be tested on a PC with Python 3 and a C compiler:
-
-```sh
-python3 tests/test_dictionary.py
-python3 tests/test_runtime.py
-```
-
-The runtime tests compile `autocorrect.c` against QMK API mocks in `tests/mock/` and a small built-in dictionary. The
-mock host models the resulting text, the modifiers of overlapping keys and key auto-repeat with a 250 ms delay; it does
-not model actual USB or Bluetooth HID traffic. The tests cover corrections, undo, overlapping keys, held keys and the
-stored on/off state. They also type random sequences with holds and rollover and require every correction to replace a
-typo that is really present in the host text.
-
-Both scripts accept `--data DIR` to replay real rules as well. The directory must contain `seed*.tsv` and `typos*.tsv`
-files, for example [samples/](samples/). Target firmware builds and hardware tests are separate.
-
-## License
-
-[Boost Software License 1.0](LICENSE).
+- `LANGUAGES`: the language codes, as used by `wordfreq`,
+- `RALT_LETTER_TO_KEY` and `KEY_ROWS`: which letters are typed with RightAlt, and the layout of the keys,
+- `MISTAKES`: the kinds of mistake. The RightAlt kinds make sense only for a layout that types letters with RightAlt,
+- `POLISH_ENDINGS` and `stems_en.txt`: only for a language that adds its own endings to English words,
+- `load_polish_speller()`: the spelling dictionary used for `out/real_*_new.txt`.

@@ -6,3 +6,8 @@ __pycache__/
 /tools/dict/
 /tools/out/
 /tools/words_*.txt
+
+# The same, if run from samples/
+/samples/dict/
+/samples/out/
+/samples/words_*.txt

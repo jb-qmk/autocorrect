@@ -1,0 +1,8 @@
+# Words that look like typos of other words, but are words: gen.py never makes a typo out of a word listed here.
+# One word per line. A number after it (uses per billion words) and a comment after a '#' are optional.
+# With '#' in front, the word stays a typo and gen.py does not list it again.
+# gen.py lists the words it finds in out/real_pl_new.txt: move their lines here, with or without '#' in front.
+naprawę	4365	# -> naprawdę (miss)
+postu	13490	# -> prostu (miss)
+zęby	25704	# -> żeby (shift)
+#tez	191826	# -> też (strip)

@@ -1,0 +1,10 @@
+jest 412
+keyboard 96
+firmware 88
+keymap 61
+commit 57
+klawiatura 49
+branch 44
+literówka 31
+tasków 12
+commitem 9

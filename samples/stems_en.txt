@@ -1,0 +1,10 @@
+# English words used with Polish endings (task -> tasków, taskiem). gen.py never makes a typo out of such a form,
+# own_words.py never lists it as a candidate.
+# One word per line. The text after a '#' is a comment: own_words.py writes there the form it found.
+# The forms are made from POLISH_ENDINGS in gen.py, so list the word once, not its forms.
+# With '#' in front, the word is switched off, and own_words.py does not add it again.
+task	# tasków
+commit	# commitem
+branch	# branchu
+ticket	# ticketu
+#rest	# restuje

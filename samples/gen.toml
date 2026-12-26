@@ -1,0 +1,89 @@
+# Settings of gen.py. Every setting is optional: a missing one keeps the default written in gen.py.
+# The settings without a [header] must stay at the top: in TOML, everything below a [header] belongs to it.
+#
+# "Frequency" always means: how many times a word occurs in a billion words of text (from the wordfreq package).
+# For scale: "jest" 11 000 000, "naprawdę" 520 000, "naprawę" 4 400. Below 100 a word is rare.
+
+# ---- For which words typos are generated ----
+
+# Only words of this length.
+min_word_length = 2
+max_word_length = 16
+
+# ---- Which typos are made ----
+
+# In a shorter word only RightAlt mistakes are made ("sie", "żę"). A letter mistake in a short word makes another word.
+letter_mistake_min_length = 4
+
+# In a shorter word no letter is left out.
+missing_letter_min_length = 5
+
+# A letter mistake is never made in this many letters at the start of a word. RightAlt mistakes happen anywhere.
+protected_first_letters = 1
+
+# ---- Which typos are not corrected, because they are words ----
+# The words decided by hand are in real_pl.txt and real_en.txt. The rules below are automatic.
+
+# The typo is used on purpose, when its frequency is more than this part of the frequency of the word it would be
+# corrected to. With 0.02 "form" is not corrected: it is used 5% as often as "from".
+real_word_ratio = 0.02
+
+# The same for typos that only lack RightAlt. They are allowed a higher ratio, because Polish text on the web is
+# full of words typed without RightAlt. With 0.15 "moze" is still corrected: it is used 4% as often as "może".
+real_word_ratio_ralt = 0.15
+
+# The typo is a word of the other language, when that language uses it at least this often and more often than its
+# own language does. "jets" (from the Polish "jest") is not corrected: English 12 000, Polish 600.
+real_word_other_language = 300
+
+# A typo that got through the rules above, but a spelling dictionary knows it, is listed in out/real_pl_new.txt or
+# out/real_en_new.txt, to be decided by hand. Only when its frequency is at least this; rarer ones stay typos, unlisted.
+review_min_frequency = 300
+
+# ---- Which typos are not corrected, because they can be made from two words ----
+
+# "taks" may be "task" or "takes". It is corrected only when the score of the better word is this many times the
+# score of the other one. Score = frequency of the word * weight of the kind of mistake.
+ambiguity_margin = 10
+
+# ---- Own vocabulary: own_*.txt ----
+
+# Every use of a word in own_*.txt adds this much to its frequency...
+own_word_bonus = 10000
+# ...but only for a word that already has this frequency. own_*.txt holds typos too, and they must not count.
+own_word_min_frequency = 100
+
+# ---- Report ----
+
+# out/report.txt counts the seed typos found in a list this many times the size of typo_count, and in the whole list.
+report_scales = [0.125, 0.25, 0.5, 1, 2]
+
+# ---- Sizes ----
+
+# For how many of the most frequent words typos are generated. The words are written to words_pl.txt and words_en.txt.
+[word_count]
+pl = 60000
+en = 20000
+
+# How many typos, the most probable first, are written to out/typos_pl.tsv and out/typos_en.tsv.
+# compile_dictionary.py compiles into the firmware dictionary as many of them, from the top, as fit the budget,
+# and writes the rest to out/typos_*_rest.tsv.
+[typo_count]
+pl = 32000
+en = 8000
+
+# ---- Kinds of mistake ----
+
+# How probable one typo of each kind is, compared with swapping two neighbouring letters (swap = 1).
+# The numbers are from calibrate.py (seed en + pl).
+[weight]
+double = 0.11   # a key pressed twice:                          wersji -> weersji
+drop = 3.76     # one Polish letter without RightAlt:           również -> równiez
+extend = 4.05   # RightAlt held for the next key too:           właśnie -> włąśnie
+insert = 0.04   # a neighbouring key pressed as well:           from -> froim
+miss = 1.07     # a key not pressed:                            konkretny -> kokretny
+shift = 0.61    # RightAlt held for the next key instead:       może -> mozę
+strip = 2.41    # all Polish letters without RightAlt:          się -> sie
+subst = 0.04    # a neighbouring key pressed instead:           znowu -> znowi
+swap = 1.00     # two neighbouring letters in the wrong order:  jest -> jset
+vowel = 0.63    # a for e, or e for a:                          template -> tamplate
