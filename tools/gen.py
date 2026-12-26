@@ -623,7 +623,7 @@ MORFEUSZ_RARE_FORMS = ('daw.', 'przest.', 'gwar.', 'hist.', 'rzad.')
 
 
 def load_polish_speller():
-    """-> function(word) that tells whether Morfeusz, an offline dictionary of Polish, knows the word"""
+    """-> function(word) that tells whether Morfeusz knows the word"""
     import morfeusz2
     morfeusz = morfeusz2.Morfeusz()
 
