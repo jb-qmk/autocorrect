@@ -1,3 +1,6 @@
+
+> Project in development, can be modified 
+
 # Dictionary tools
 
 [Wersja polska](README_PL.md)
