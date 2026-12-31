@@ -41,7 +41,6 @@ class Host:
         self.lib.mock_key.argtypes = [c.c_uint16]
         self.lib.mock_press.argtypes = [c.c_uint16]
         self.lib.mock_release.argtypes = [c.c_uint16]
-        self.lib.mock_combo_letter.argtypes = [c.c_uint16, c.c_bool]
         self.lib.get_mods.restype = c.c_uint8
         self.lib.get_oneshot_mods.restype = c.c_uint8
         self.lib.ac_is_enabled.restype = c.c_bool
@@ -181,14 +180,6 @@ def exercise(host, alphabet):
     host.type(e('ąm'))
     host.key(SPACE)
     host.expect(e('sam') + b'\x60')
-    count += 1
-
-    host.reset()
-    host.lib.mock_combo_letter(keycode(e('s')[0]), False)
-    host.lib.mock_combo_letter(keycode(e('z')[0]), False)
-    host.type(e('et'))
-    host.key(SPACE)
-    host.expect(e('szed') + b'\x60')
     count += 1
 
     host.reset()
@@ -425,6 +416,13 @@ def exercise_state(host, alphabet):
     host.type(e('jset'))
     host.key(SPACE)
     assert host.taps() > 0
+    count += 1
+
+    host.reset()
+    host.lib.suspend_wakeup_init_autocorrect()
+    host.type(e('jset'))
+    host.key(SPACE)
+    host.expect(e('jest') + b'\x60')
     count += 1
 
     host.reset()

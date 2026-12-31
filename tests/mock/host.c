@@ -211,11 +211,6 @@ void mock_key(uint16_t code) {
     mock_press(code);
     mock_release(code);
 }
-void mock_combo_letter(uint16_t code, bool shifted) {
-    ac_track_letter(code, shifted);
-    weak_mods = 0;
-    emit(shifted ? S(code) : code);
-}
 void mock_caps_word(bool state) {
     caps_word = state;
 }
@@ -229,8 +224,6 @@ void mock_reset(void) {
     length = cursor = correction_taps = 0;
     ac_on();
     ac_reset();
-    mock_key(KC_SPC);
-    length = cursor = 0;
 }
 size_t mock_length(void) {
     return length;

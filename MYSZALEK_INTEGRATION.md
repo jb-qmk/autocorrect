@@ -1,10 +1,16 @@
 # Myszałek integration
 
-The generated private dictionary remains in `users/jbanaszczyk/private/autocorrect/autocorrect_dictionary.h`. The latest compiler is included in `tools/`; there is no need to replace an identical local copy.
+How the module is wired into the author's own userspace.
+
+## Dictionary
+
+The generated dictionary is private and lives in `users/jbanaszczyk/private/autocorrect_dictionary.h`. The module
+includes it as `private/autocorrect_dictionary.h`, and falls back to `samples/sample_dictionary.h` when it is missing.
+The compiler is in `tools/`.
 
 ## `layouts/tkl_ansi/jbanaszczyk/keymap.json`
 
-Move the existing Dropshift entry immediately before the new Autocorrect entry, and place both immediately before the existing Chat Mode entry. Preserve the remaining module entries.
+The order of the modules matters:
 
 ```json
 "dave-thompson/dropshift",
@@ -12,88 +18,46 @@ Move the existing Dropshift entry immediately before the new Autocorrect entry, 
 "jbanaszczyk/chat_mode",
 ```
 
-## `users/jbanaszczyk/config.h`
-
-```c
-#define AC_DICTIONARY_HEADER "private/autocorrect/autocorrect_dictionary.h"
-```
+Dropshift comes first, so that Autocorrect sees a letter after a late Shift has been dropped. Autocorrect comes before
+Chat Mode, so that it sees every Enter, also the ones that Chat Mode takes over.
 
 ## `layouts/tkl_ansi/jbanaszczyk/keymap.c`
 
-Add a transparent custom-keycode classification after the includes. `RA_LAYER` is defined by the keymap.
+`RA_LAYER` is a custom keycode that only switches a layer. Autocorrect cannot know that, and would end the word on it:
 
 ```c
-#ifdef COMMUNITY_MODULE_AUTOCORRECT_ENABLE
 #include "autocorrect.h"
 
 bool ac_is_transparent_keycode(uint16_t keycode) {
     return keycode == RA_LAYER;
 }
-#endif
 ```
 
-Assign `ACX_TOG` to a free key on the Fn layer for testing.
+`ACX_TOG` is on Fn + Space.
 
 ## `users/jbanaszczyk/digraphs.c`
 
-Add the module header near the existing includes:
+Fast typing overlaps `s` and `z`, often in the wrong order. A combo puts them right and types both letters. It does not
+send them with `tap_code()`, which Autocorrect would not see, but passes them to `process_record()`:
 
 ```c
-#ifdef COMMUNITY_MODULE_AUTOCORRECT_ENABLE
-#include "autocorrect.h"
-#endif
-```
+static void type_letter_as_key_press(uint16_t keycode) {
+    keyrecord_t record = {.event = MAKE_COMBOEVENT(true), .keycode = keycode};
+    process_record(&record);
 
-Replace `digraph()` with the following version, which reports the two generated letters in the same order as their HID output.
-
-```c
-static void digraph(uint8_t first) {
-    const uint8_t mods = get_mods();
-    const uint8_t weak_mods = get_weak_mods();
-
-#ifdef COMMUNITY_MODULE_AUTOCORRECT_ENABLE
-    uint8_t effective = mods | weak_mods;
-#ifndef NO_ACTION_ONESHOT
-    effective |= get_oneshot_mods();
-#endif
-    ac_observe_letter(first, (effective & MOD_MASK_SHIFT) != 0);
-#endif
-
-    tap_code(first);
-    del_mods(MOD_MASK_SHIFT);
-    del_weak_mods(MOD_MASK_SHIFT);
-
-#ifdef COMMUNITY_MODULE_AUTOCORRECT_ENABLE
-    ac_observe_letter(KC_Z, false);
-#endif
-
-    tap_code(KC_Z);
-    set_mods(mods);
-    set_weak_mods(weak_mods);
-    send_keyboard_report();
+    record.event.pressed = false;
+    process_record(&record);
 }
 ```
 
-## `users/jbanaszczyk/jbanaszczyk.c`
+Autocorrect tracks them like any other letters, so it needs no function of its own for combos.
 
-Include the module header alongside the other module headers:
+## `users/jbanaszczyk/transient_state.c`
 
-```c
-#ifdef COMMUNITY_MODULE_AUTOCORRECT_ENABLE
-#include "autocorrect.h"
-#endif
-```
+`transient_state_reset()` runs after 5 minutes without a key press and on wake-up. It calls `ac_reset()`: the word
+typed before the break is forgotten, and the next letter starts a new one.
 
-Add to the existing `reset_transient_state()`:
+## Hardware verification
 
-```c
-#ifdef COMMUNITY_MODULE_AUTOCORRECT_ENABLE
-    ac_reset();
-#endif
-```
-
-The module also resets on USB wakeup. No EEPROM data, new scheduler or Raw HID handler is required.
-
-## First hardware verification
-
-Use the existing 300-rule generated header. Test corrections on Space and Enter, Polish AltGr letters, initial uppercase, editing a tracked word with Backspace and arrows, the `sz`/`cz` combos, and the toggle. Test USB and Bluetooth separately. Test the public build without the private submodule.
+Corrections on Space and Enter, Polish AltGr letters, initial uppercase, editing a tracked word with Backspace and
+arrows, overlapped `sz` / `cz` / `dz`, the toggle. USB and Bluetooth separately.

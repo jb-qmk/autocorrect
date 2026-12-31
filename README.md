@@ -303,7 +303,15 @@ Do not publish your working folder without thinking about it:
 - `seed_*.tsv` usually come from the same conversations.
 - `autocorrect_dictionary.h` contains all recorded typos.
 
-Only the small examples in [samples/](../samples/) are distributed with the module.
+Only the small examples in [samples/](samples/) are distributed with the module.
+
+## Without a private dictionary
+
+The firmware uses `private/autocorrect_dictionary.h` from your userspace. If there is none, it is built with
+`samples/sample_dictionary.h`, a few dozen rules that only show that the module works, and the compiler prints a
+message about it. After changing the sample lists make it again with `samples/make_sample_dictionary.sh`.
+
+`samples/run.sh` generates a full-size dictionary from the same samples, in a few minutes.
 
 ## Script reference
 

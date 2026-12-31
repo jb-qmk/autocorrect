@@ -5,7 +5,12 @@
 
 ASSERT_COMMUNITY_MODULES_MIN_API_VERSION(1, 1, 3);
 
-#include "private/autocorrect_dictionary.h"
+#if __has_include("private/autocorrect_dictionary.h")
+#    include "private/autocorrect_dictionary.h"
+#else
+#    pragma message "No private/autocorrect_dictionary.h: building with the small sample dictionary"
+#    include "samples/sample_dictionary.h"
+#endif
 
 #ifdef AUTOCORRECT_ENABLE
 #    error "Disable QMK built-in Autocorrect when using this module"
@@ -546,16 +551,17 @@ static void save_enabled(void) {
     eeconfig_update_autocorrect_datablock(&stored, 0, sizeof(stored));
 }
 
+// The next letter starts a new word. After a connection or a wake-up that is nearly always true, and without this guess
+// the first word would never be corrected.
 void ac_reset(void) {
     undo_disarm();
-    stop_tracking();
+    start_new_word();
     last_press_forget();
 }
 
 void ac_on(void) {
     if (enabled)
         return;
-    start_new_word();
     enabled = true;
     save_enabled();
 }
@@ -579,20 +585,11 @@ bool ac_is_enabled(void) {
     return enabled;
 }
 
-void ac_track_key(uint16_t keycode, uint8_t mods) {
-    if (!enabled)
-        return;
-
-    undo_disarm();
-    track(keystroke(keycode, mods));
-}
-
 //----------------------- QMK hooks
 
 void eeconfig_init_autocorrect_datablock(void) {
     enabled = true;
-    undo_disarm();
-    start_new_word();
+    ac_reset();
     save_enabled();
 }
 
