@@ -149,7 +149,7 @@ flowchart TD
 
 `compile_dictionary.py` składa słownik w tej kolejności:
 
-1. wszystkie literówki zarejestrowane (opcja `--manual`),
+1. wszystkie literówki zarejestrowane (opcja `--seed`),
 2. literówki wyliczone (opcja `--ranked`), od największej liczby punktów, aż skończy się miejsce. Liczba po
    dwukropku ustala proporcję: w `samples/run.sh` trzy polskie na jedną angielską.
 
@@ -411,7 +411,7 @@ z komentarzem i przykładem.
 ```sh
 python3 $TOOLS/compile_dictionary.py \
     --layout $TOOLS/polish.json \
-    --manual seed_pl.tsv --manual seed_en.tsv \
+    --seed seed_pl.tsv --seed seed_en.tsv \
     --ranked out/typos_pl.tsv:3 --ranked out/typos_en.tsv:1 \
     --max-length 20 \
     --output /path/to/userspace/users/<name>/private/autocorrect_dictionary.h \

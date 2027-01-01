@@ -8,7 +8,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools'))
-from compile_dictionary import Alphabet, compile_rules, encode_rules, interleave, read_rules, write_headers
+from compile_dictionary import Alphabet, compile_rules, describe, encode_rules, interleave, read_rules, write_headers
 
 A = 4
 SPACE, ENTER, TAB = 44, 40, 43
@@ -35,6 +35,11 @@ class Host:
         self.lib.mock_length.restype = c.c_size_t
         self.lib.mock_correction_taps.restype = c.c_size_t
         self.lib.mock_cursor.restype = c.c_size_t
+        for getter in ('id', 'size'):
+            getattr(self.lib, f'ac_get_dictionary_{getter}').restype = c.c_ulong
+        self.lib.ac_get_rule_count.restype = c.c_ulong
+        self.lib.ac_get_seed_rule_count.restype = c.c_ulong
+        self.lib.ac_get_dictionary_description.restype = c.c_char_p
         self.lib.mock_eeprom.restype = c.c_uint8
         self.lib.mock_set_eeprom.argtypes = [c.c_uint8]
         self.lib.mock_advance.argtypes = [c.c_uint32]
@@ -46,6 +51,11 @@ class Host:
         self.lib.ac_is_enabled.restype = c.c_bool
         self.lib.mock_caps_word.argtypes = [c.c_bool]
         self.lib.mock_caps.argtypes = [c.c_bool]
+
+    def expect_metadata(self, metadata):
+        found = (self.lib.ac_get_dictionary_id(), self.lib.ac_get_rule_count(), self.lib.ac_get_seed_rule_count(),
+                 self.lib.ac_get_dictionary_size(), self.lib.ac_get_dictionary_description().decode('ascii'))
+        assert found == metadata, (found, metadata)
 
     def reset(self):
         self.lib.mock_reset()
@@ -530,8 +540,11 @@ def main():
         tmp = Path(td)
         (tmp / 'private').mkdir()
         header = tmp / 'private/autocorrect_dictionary.h'
-        write_headers(header, compile_rules(rules, alphabet.symbols.values()), 20)
+        compiled = compile_rules(rules, alphabet.symbols.values())
+        metadata = describe(rules, 2, compiled, r'PL/EN "3:1" \n', 0xfedcba98)
+        write_headers(header, compiled, metadata, 20)
         host = build(tmp, 'runtime')
+        host.expect_metadata(metadata)
         print(f'{exercise(host, alphabet)} correction checks passed')
         print(f'{exercise_undo(host, alphabet)} undo checks passed')
         print(f'{exercise_rollover(host, alphabet)} rollover checks passed')
@@ -547,12 +560,12 @@ def main():
             variant.expect(alphabet.encode('jest') + b'\x60')
         print('NO_ACTION_ONESHOT and NO_ACTION_TAPPING builds passed')
         if args.data:
-            manual = [r[:2] for p in sorted(args.data.glob('seed*.tsv')) for r in read_rules(p)]
+            seed = [r[:2] for p in sorted(args.data.glob('seed*.tsv')) for r in read_rules(p)]
             ranked = list(interleave([([r[:2] for r in read_rules(p)], 1) for p in sorted(args.data.glob('typos*.tsv'))]))
-            manual, ranked, _ = encode_rules(alphabet, manual, ranked, 20)
-            rules = manual + ranked[:300]
+            seed, ranked, _ = encode_rules(alphabet, seed, ranked, 20)
+            rules = seed + ranked[:300]
             compiled = compile_rules(rules, alphabet.symbols.values())
-            write_headers(header, compiled, 20)
+            write_headers(header, compiled, describe(rules, len(seed), compiled), 20)
             host = build(tmp, 'real_data')
             for typo, correction in rules:
                 host.reset()

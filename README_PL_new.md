@@ -136,14 +136,14 @@ pomyłek są opisane [dalej](#rodzaje-pomyłek).
 ```bash
 python3 "$TOOLS/compile_dictionary.py" \
     --layout "$TOOLS/polish.json" \
-    --manual seed_pl.tsv \
-    --manual seed_en.tsv \
+    --seed seed_pl.tsv \
+    --seed seed_en.tsv \
     --max-length 20 \
     --output out/autocorrect_dictionary.h \
     --list out/dictionary.tsv
 ```
 
-`--layout` podaje mapowanie liter, a każde `--manual` wskazuje jeden plik reguł.
+`--layout` podaje mapowanie liter, a każde `--seed` wskazuje jeden plik reguł.
 `--max-length 20` ustala maksymalną długość literówki obsługiwanej przez słownik.
 
 Dla danych z `samples/` wynik to:
@@ -172,7 +172,7 @@ mozę	może	shift
 jets	jest	swap
 ```
 
-**Każda reguła z pliku przekazanego przez `--manual` ma zagwarantowane miejsce w słowniku.**
+**Każda reguła z pliku przekazanego przez `--seed` ma zagwarantowane miejsce w słowniku.**
 Jeśli zabraknie pamięci na ręczne reguły, kompilator przerwie pracę.
 
 Po zmianie listy wystarczy ponownie uruchomić kompilator. Można na tym zakończyć
@@ -262,7 +262,7 @@ Słownik stosuje jedną decyzję do wszystkich wystąpień danej formy, bez kont
 
 | Decyzja | Co zrobić z `chwile` | Skutek |
 |---|---|---|
-| Zawsze poprawiać | Dodać do `seed_pl.tsv` wiersz z kolumnami `chwile`, `chwilę` i `strip` | Reguła z `--manual` trafi do słownika niezależnie od rankingu. |
+| Zawsze poprawiać | Dodać do `seed_pl.tsv` wiersz z kolumnami `chwile`, `chwilę` i `strip` | Reguła z `--seed` trafi do słownika niezależnie od rankingu. |
 | Zawsze zachowywać | Skopiować wiersz do `real_pl.txt` i usunąć ewentualną ręczną korektę `chwile` | Generator wykluczy `chwile` jako literówkę w obu językach. |
 | Pozostawić decyzję generatorowi | Bez zmian w plikach wejściowych | Reguła może trafić do słownika, jeśli uzyska odpowiednią pozycję. Propozycja może wrócić przy następnym przeglądzie. |
 
@@ -282,8 +282,8 @@ Dla klawiatury, na której można przeznaczyć na słownik 140 kB, należy uży�
 ```bash
 python3 "$TOOLS/compile_dictionary.py" \
     --layout "$TOOLS/polish.json" \
-    --manual seed_pl.tsv \
-    --manual seed_en.tsv \
+    --seed seed_pl.tsv \
+    --seed seed_en.tsv \
     --ranked out/typos_pl.tsv:3 \
     --ranked out/typos_en.tsv:1 \
     --budget 163840 \
@@ -506,7 +506,7 @@ Dla 263 par brakujących przy wybranym progu raport podaje przyczynę.
 | `ambiguous` | 13 | Propozycja odpadła przy rozstrzyganiu konkurencyjnych korekt. |
 | `typo is a real word` | 3 | Generator uznał wpisaną formę za wartą ochrony. |
 
-Po przekazaniu obu plików `seed` przez `--manual` wszystkie 405 par trafi do słownika,
+Po przekazaniu obu plików `seed` przez `--seed` wszystkie 405 par trafi do słownika,
 również te 263, których nie ma w zapisanych rankingach.
 
 Pokrycie dotyczy **różnych zapisanych par**. Pomyłka popełniana codziennie i taka, która
@@ -526,7 +526,7 @@ W tabeli **generator** oznacza `gen.py`, a **kompilator** oznacza `compile_dicti
 
 | Cel | Zmiana | Co uruchomić |
 |---|---|---|
-| Zagwarantować konkretną korektę | `seed_pl.tsv` lub `seed_en.tsv` przekazany przez `--manual` | Kompilator |
+| Zagwarantować konkretną korektę | `seed_pl.tsv` lub `seed_en.tsv` przekazany przez `--seed` | Kompilator |
 | Chronić wpisaną formę przed korektą | Dodać do `real_pl.txt` lub `real_en.txt`; usunąć ręczną korektę, jeśli istnieje | Generator -> kompilator |
 | Zakończyć przegląd słowa bez jego ochrony | Dopisać `#słowo` w `real_*.txt` | Przy nowym wpisie wystarczy kolejny planowy przebieg |
 | Dodać lub usunąć cel korekty | `words_pl.txt` lub `words_en.txt` | Generator -> kompilator |
@@ -597,7 +597,7 @@ Dla pominiętych pozycji obowiązują wartości z [gen.py](gen.py). Poniższe wa
 | Argument | Znaczenie |
 |---|---|
 | `--layout FILE` | Mapowanie dodatkowych liter, np. [polish.json](polish.json). |
-| `--manual FILE` | Obowiązkowe reguły. Opcję można powtarzać, po jednej dla każdego pliku. |
+| `--seed FILE` | Obowiązkowe reguły. Opcję można powtarzać, po jednej dla każdego pliku. |
 | `--ranked FILE[:SHARE]` | Lista od najwyższego priorytetu. `SHARE` określa liczbę wierszy pobieranych w jednej kolejce z tego pliku. |
 | `--budget BYTES` | Maksymalny rozmiar skompilowanego słownika w bajtach. Domyślnie 163 840. |
 | `--nwords N` | Opcjonalny limit łącznej liczby reguł, razem z ręcznymi. |
@@ -634,13 +634,13 @@ Samo dodanie mapowania JSON zmienia sposób kodowania liter w kompilatorze.
 ### Brakuje konkretnej korekty
 
 Najpierw warto sprawdzić `out/dictionary.tsv`. Jeśli brakuje tam konkretnej pary,
-wystarczy dopisać ją do pliku przekazywanego przez `--manual` i ponownie uruchomić kompilator.
+wystarczy dopisać ją do pliku przekazywanego przez `--seed` i ponownie uruchomić kompilator.
 Po kolejnym przebiegu `gen.py` w `out/report.txt` pojawi się też informacja,
 czy generator przewidział tę parę samodzielnie.
 
 ### Słownik zmienia poprawne słowo, które ma pozostać bez zmian
 
-Warto sprawdzić pierwszą kolumnę plików przekazanych przez `--manual`. Jeśli znajduje się tam
+Warto sprawdzić pierwszą kolumnę plików przekazanych przez `--seed`. Jeśli znajduje się tam
 dane słowo, trzeba usunąć ręczną regułę. Przy korzystaniu z rankingu warto też dodać słowo
 do `real_pl.txt` lub `real_en.txt`, aby reguła nie wróciła z generatora.
 Dla całej rodziny form, np. `tasków` i `taskiem`, można zamiast tego dodać `task` do
@@ -659,7 +659,7 @@ w `real_en.txt` sam w sobie nie wymusi korekty.
 Plik `own_<nazwa>.txt` pokazuje, co importer policzył. Plik `words_*.txt` określa możliwe
 cele korekt. Jeśli forma jest tylko w pierwszym, można ją dopisać do drugiego i uruchomić
 generator. Wysoka częstość słowa zwiększa szanse jego literówek w rankingu.
-Miejsce konkretnej parze zapewnia `--manual`.
+Miejsce konkretnej parze zapewnia `--seed`.
 
 ### Reguła jest w rankingu, ale brakuje jej w nagłówku
 

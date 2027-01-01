@@ -8,7 +8,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools'))
-from compile_dictionary import Alphabet, CompiledDictionary, ReplacementPool, compile_rules, encode_rules, fit, interleave, read_rules
+from compile_dictionary import (Alphabet, CompiledDictionary, ReplacementPool, compile_rules, encode_rules, fingerprint, fit,
+                                interleave, read_rules)
 
 
 SHORT_OFFSET_LIMIT = 1 << 9
@@ -87,6 +88,16 @@ def verify_pool(library, rng):
     print('Replacement pool checks passed')
 
 
+def verify_fingerprint():
+    rules = [(b'\x01\x02', b'\x03'), (b'\x04', b'\x05\x06'), (b'\x07', b'\x08')]
+    variants = [(rules, 1), (rules, 2), (rules[:2], 1), (rules[::-1], 1),
+                ([(b'\x01', b'\x02\x03')] + rules[1:], 1)]
+    fingerprints = {fingerprint(*variant) for variant in variants}
+    assert len(fingerprints) == len(variants)
+    assert fingerprint(list(rules), 1) == fingerprint(rules, 1)
+    print('Dictionary identifier checks passed')
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--data', type=Path)
@@ -109,30 +120,31 @@ def main():
         negatives = verify(library, random_rules, compile_rules(random_rules, range(1, 53)))
         print(f'Synthetic: {len(random_rules)} positive and {negatives} negative checks passed')
         verify_pool(library, rng)
+        verify_fingerprint()
         if not args.data:
             return
         raw = list(interleave([([r[:2] for r in read_rules(p)], 1) for p in sorted(args.data.glob('typos*.tsv'))]))
         seed_groups = {p.stem: [r[:2] for r in read_rules(p)] for p in sorted(args.data.glob('seed*.tsv'))}
         public_seeds = seed_groups['seed_pl'] + seed_groups['seed_en']
         all_seeds = [r for group in seed_groups.values() for r in group]
-        for name, manual_rows in [('ranked', []), ('manual', public_seeds), ('all-seeds', all_seeds)]:
-            max_length = max(16, max((len(t) for t, _ in manual_rows), default=0))
-            manual, ranked, skipped = encode_rules(alphabet, manual_rows, raw, max_length)
+        for name, seed_rows in [('ranked', []), ('seeds', public_seeds), ('all-seeds', all_seeds)]:
+            max_length = max(16, max((len(t) for t, _ in seed_rows), default=0))
+            seed, ranked, skipped = encode_rules(alphabet, seed_rows, raw, max_length)
             if name == 'all-seeds':
                 budgets = [160 * 1024]
             else:
                 budgets = [80 * 1024, 120 * 1024, 160 * 1024]
             for budget in budgets:
-                rules, compiled = fit(manual, ranked, symbols, budget)
+                rules, compiled = fit(seed, ranked, symbols, budget)
                 negatives = verify(library, rules, compiled)
                 expected = dict(rules)
                 coverage = {name: sum(expected.get(alphabet.encode(t)) == alphabet.encode(w) for t, w in rows)
                             for name, rows in seed_groups.items()}
                 print(f'{name}: budget={budget//1024} kB; rules={len(rules)}; bytes={compiled.size}; '
-                      f'manual={len(manual)}; max_length={max_length}; skipped={skipped}; negatives={negatives}; coverage={coverage}')
-                if len(rules) - len(manual) < len(ranked):
+                      f'seeds={len(seed)}; max_length={max_length}; skipped={skipped}; negatives={negatives}; coverage={coverage}')
+                if len(rules) - len(seed) < len(ranked):
                     try:
-                        compile_rules(manual + ranked[:len(rules)-len(manual)+1], symbols, budget)
+                        compile_rules(seed + ranked[:len(rules)-len(seed)+1], symbols, budget)
                     except OverflowError:
                         pass
                     else:

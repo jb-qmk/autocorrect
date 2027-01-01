@@ -4,8 +4,8 @@ How the module is wired into the author's own userspace.
 
 ## Dictionary
 
-The generated dictionary is private and lives in `users/jbanaszczyk/private/`: `autocorrect_dictionary.h` and
-`autocorrect_replacements.h`, always made together by `compile_dictionary.py`. The module includes them as `private/...`,
+The generated dictionary is private and lives in `users/jbanaszczyk/private/`: `autocorrect_dictionary.h`,
+`autocorrect_replacements.h` and `autocorrect_metadata.h`, always made together by `compile_dictionary.py`. The module includes them as `private/...`,
 and falls back to the same files in `samples/` when they are missing.
 The compiler is in `tools/`.
 
@@ -35,6 +35,16 @@ bool ac_is_transparent_keycode(uint16_t keycode) {
 ```
 
 `ACX_TOG` is on Fn + Space.
+
+`keyboard_post_init_help_user()` adds the dictionary to the status report of the `help` module:
+
+```c
+help_register_ulong("Autocorrect rules", "%lu", ac_get_rule_count);
+help_register_ulong("Autocorrect seed rules", "%lu", ac_get_seed_rule_count);
+help_register_ulong("Autocorrect dictionary size", "%lu B", ac_get_dictionary_size);
+help_register_string("Autocorrect dictionary description", ac_get_dictionary_description);
+help_register_ulong("Autocorrect dictionary ID", "0x%08lX", ac_get_dictionary_id);
+```
 
 ## `users/jbanaszczyk/digraphs.c`
 

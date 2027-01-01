@@ -14,10 +14,14 @@ A reference says how to correct the typo: how many letters to delete, and which 
 ac_replacements[] is the pool of replacements, each one a length byte and its symbols. A replacement is the part of the
 corrected word that differs from the typo, so many rules share one. The short, 9-bit offset reaches the beginning of
 the pool, where the most used replacements are. Offset 0 is the empty replacement.
+
+ac_dictionary_metadata describes the compiled rules. Its identifier is a checksum of them, so the same rules always get
+the same one.
 """
 
 import argparse
 import json
+import zlib
 from collections import Counter
 from itertools import islice
 from pathlib import Path
@@ -25,6 +29,7 @@ from typing import NamedTuple
 
 DICTIONARY_FORMAT = 2
 REPLACEMENTS_HEADER_NAME = 'autocorrect_replacements.h'
+METADATA_HEADER_NAME = 'autocorrect_metadata.h'
 
 MAX_OFFSET = 1 << 18
 TERMINAL = 0x80
@@ -150,6 +155,43 @@ class CompiledDictionary(NamedTuple):
         return len(self.trie) + len(self.replacements)
 
 
+class Metadata(NamedTuple):
+    dictionary_id: int
+    rule_count: int
+    seed_rule_count: int
+    dictionary_size: int
+    description: str
+
+
+def fingerprint(rules, seed_rule_count):
+    """Depends on the rules, on their order and on where the ranked ones start."""
+    checksum = zlib.crc32(seed_rule_count.to_bytes(4, 'little'))
+    for word in (word for rule in rules for word in rule):
+        checksum = zlib.crc32(bytes((len(word),)) + word, checksum)
+    return checksum
+
+
+def describe(rules, seed_rule_count, compiled, description='', dictionary_id=None):
+    if dictionary_id is None:
+        dictionary_id = fingerprint(rules, seed_rule_count)
+    return Metadata(dictionary_id, len(rules), seed_rule_count, compiled.size, description)
+
+
+def dictionary_id_argument(text):
+    """Decimal, or hexadecimal with 0x."""
+    dictionary_id = int(text, 0)
+    if not 0 <= dictionary_id < 1 << 32:
+        raise ValueError
+    return dictionary_id
+
+
+def description_argument(text):
+    """The keyboard types the description, and it can type only these characters."""
+    if not (text.isascii() and text.isprintable()):
+        raise argparse.ArgumentTypeError('use printable ASCII characters only')
+    return text
+
+
 def build_trie(rules, pool):
     root = Node()
     for typo, correction in rules:
@@ -211,22 +253,22 @@ def compile_rules(rules, symbols, budget=MAX_OFFSET):
     return CompiledDictionary(trie, bytes(pool.data), len(rules) - long_references, long_references)
 
 
-def fit(manual, ranked, symbols, budget):
-    compiled = compile_rules(manual, symbols, budget)
+def fit(seed, ranked, symbols, budget):
+    compiled = compile_rules(seed, symbols, budget)
     lo, hi = 0, len(ranked)
     while lo < hi:
         mid = (lo + hi + 1) // 2
         try:
-            candidate = compile_rules(manual + ranked[:mid], symbols, budget)
+            candidate = compile_rules(seed + ranked[:mid], symbols, budget)
         except OverflowError:
             hi = mid - 1
         else:
             lo, compiled = mid, candidate
-    return manual + ranked[:lo], compiled
+    return seed + ranked[:lo], compiled
 
 
-def encode_rules(alphabet, manual_rows, ranked_rows, max_length):
-    manual, ranked = {}, {}
+def encode_rules(alphabet, seed_rows, ranked_rows, max_length):
+    seed, ranked = {}, {}
     skipped = 0
 
     def encode(row):
@@ -235,23 +277,23 @@ def encode_rules(alphabet, manual_rows, ranked_rows, max_length):
             raise ValueError(f'Invalid rule: {row!r}')
         return typo, correction
 
-    for row in manual_rows:
+    for row in seed_rows:
         typo, correction = encode(row)
-        if typo in manual and manual[typo] != correction:
-            raise ValueError(f'Conflicting manual rule: {row!r}')
-        manual[typo] = correction
+        if typo in seed and seed[typo] != correction:
+            raise ValueError(f'Conflicting seed rule: {row!r}')
+        seed[typo] = correction
     for row in ranked_rows:
         try:
             typo, correction = encode(row)
         except (ValueError, KeyError):
             skipped += 1
             continue
-        if typo in manual:
+        if typo in seed:
             continue
         if typo in ranked and ranked[typo] != correction:
             raise ValueError(f'Conflicting ranked rule: {row!r}')
         ranked.setdefault(typo, correction)
-    return list(manual.items()), list(ranked.items()), skipped
+    return list(seed.items()), list(ranked.items()), skipped
 
 
 def left_out(rows, corrected):
@@ -284,12 +326,31 @@ def write_array_header(path, name, data, defines=()):
         out.write('};\n')
 
 
-def write_headers(dictionary_path, compiled, max_length):
-    """The replacements go to a second file in the same folder."""
+def c_string(text):
+    return '"' + text.replace('\\', '\\\\').replace('"', '\\"') + '"'
+
+
+def write_metadata_header(path, metadata):
+    Path(path).write_text(f"""#pragma once
+#include "dictionary.h"
+
+static const ac_dictionary_metadata_t ac_dictionary_metadata = {{
+    .dictionary_id = 0x{metadata.dictionary_id:08x},
+    .rule_count = {metadata.rule_count},
+    .seed_rule_count = {metadata.seed_rule_count},
+    .dictionary_size = {metadata.dictionary_size},
+    .description = {c_string(metadata.description)},
+}};
+""", encoding='ascii')
+
+
+def write_headers(dictionary_path, compiled, metadata, max_length):
+    """The replacements and the metadata go to their own files in the same folder."""
     dictionary_path = Path(dictionary_path)
     write_array_header(dictionary_path, 'ac_dictionary', compiled.trie,
                        [('AC_DICTIONARY_FORMAT', DICTIONARY_FORMAT), ('AC_WORD_MAX_LENGTH', max_length)])
     write_array_header(dictionary_path.with_name(REPLACEMENTS_HEADER_NAME), 'ac_replacements', compiled.replacements)
+    write_metadata_header(dictionary_path.with_name(METADATA_HEADER_NAME), metadata)
 
 
 def print_ranked_tail(selected, origin, sources):
@@ -309,15 +370,22 @@ def print_ranked_tail(selected, origin, sources):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--layout', required=True)
-    parser.add_argument('--manual', action='append', default=[], metavar='FILE')
+    parser.add_argument('--seed', action='append', default=[], metavar='FILE',
+                        help='Rules that are always included, such as your own recorded typos')
     parser.add_argument('--ranked', action='append', default=[], type=ranked_source, metavar='FILE[:SHARE]',
                         help='Rules to choose from, best first. With several files, SHARE rules are taken from each '
                              'in turn (default 1)')
     parser.add_argument('--budget', type=int, default=160 * 1024,
                         help='Flash for the dictionary and its replacements together, in bytes')
     parser.add_argument('--max-length', type=int, default=16)
-    parser.add_argument('--nwords', type=int, help='Maximum total number of rules, including manual rules')
-    parser.add_argument('--output', type=Path, help=f'QMK dictionary header. {REPLACEMENTS_HEADER_NAME} is written next to it')
+    parser.add_argument('--nwords', type=int, help='Maximum total number of rules, including the seed rules')
+    parser.add_argument('--output', type=Path,
+                        help=f'QMK dictionary header. {REPLACEMENTS_HEADER_NAME} and {METADATA_HEADER_NAME} are '
+                             'written next to it')
+    parser.add_argument('--description', type=description_argument, default='', metavar='TEXT',
+                        help='Any text about the dictionary, shown in the status report of the keyboard')
+    parser.add_argument('--dictionary-id', type=dictionary_id_argument, metavar='ID',
+                        help='32-bit identifier, used instead of the checksum of the rules')
     parser.add_argument('--list', type=Path, help='TSV of the rules in the dictionary, in the order they were added')
     parser.add_argument('--rest-dir', type=Path,
                         help='Folder for the ranked rules left out of the dictionary, one <name>_rest.tsv per ranked '
@@ -329,12 +397,12 @@ def main():
         parser.error('Invalid rule count limit')
     if not 1 <= args.budget <= MAX_OFFSET or not 1 <= args.max_length <= MAX_BACKSPACES:
         parser.error('Invalid budget or maximum word length')
-    manual_rows = [(typo, correction) for path in args.manual for typo, correction, _ in read_rules(path)]
+    seed_rows = [(typo, correction) for path in args.seed for typo, correction, _ in read_rules(path)]
     sources = [(path, share, [(typo, correction) for typo, correction, _ in read_rules(path)])
                for path, share in args.ranked]
-    manual_count = len({typo for typo, _ in manual_rows})
-    if args.nwords is not None and args.nwords < manual_count:
-        parser.error(f'Rule count limit is smaller than the manual rule count ({manual_count})')
+    seed_count = len({typo for typo, _ in seed_rows})
+    if args.nwords is not None and args.nwords < seed_count:
+        parser.error(f'Rule count limit is smaller than the seed rule count ({seed_count})')
 
     entries = list(interleave([([(source, rank, row) for rank, row in enumerate(rows, 1)], share)
                                for source, (_, share, rows) in enumerate(sources)]))
@@ -343,24 +411,26 @@ def main():
         origin.setdefault(row, (source, rank))
 
     alphabet = Alphabet(args.layout)
-    manual, ranked, skipped = encode_rules(alphabet, manual_rows, [row for _, _, row in entries], args.max_length)
+    seed, ranked, skipped = encode_rules(alphabet, seed_rows, [row for _, _, row in entries], args.max_length)
     if args.nwords is not None:
-        ranked = ranked[:args.nwords - len(manual)]
-    rules, compiled = fit(manual, ranked, alphabet.symbols.values(), args.budget)
+        ranked = ranked[:args.nwords - len(seed)]
+    rules, compiled = fit(seed, ranked, alphabet.symbols.values(), args.budget)
+    metadata = describe(rules, len(seed), compiled, args.description, args.dictionary_id)
     if args.output:
         args.output.parent.mkdir(parents=True, exist_ok=True)
-        write_headers(args.output, compiled, args.max_length)
+        write_headers(args.output, compiled, metadata, args.max_length)
     kinds = {}
-    for path in args.manual + [path for path, _ in args.ranked]:
+    for path in args.seed + [path for path, _ in args.ranked]:
         for typo, correction, kind in read_rules(path):
             kinds.setdefault((typo, correction), kind)
     if args.list:
         args.list.parent.mkdir(parents=True, exist_ok=True)
         write_tsv(args.list, [(alphabet.decode(typo), alphabet.decode(correction)) for typo, correction in rules], kinds)
-    print(f'{len(rules)} rules ({len(manual)} manual, {len(rules)-len(manual)} ranked), {compiled.size} bytes, {skipped} unsupported ranked rules')
+    print(f'{len(rules)} rules ({len(seed)} seed, {len(rules)-len(seed)} ranked), {compiled.size} bytes, {skipped} unsupported ranked rules')
+    print(f'  dictionary id: 0x{metadata.dictionary_id:08x}')
     print(f'  trie: {len(compiled.trie)} bytes, replacements: {len(compiled.replacements)} bytes, '
           f'references: {compiled.short_references} short, {compiled.long_references} long')
-    print_ranked_tail([(alphabet.decode(t), alphabet.decode(w)) for t, w in rules[len(manual):]], origin, sources)
+    print_ranked_tail([(alphabet.decode(t), alphabet.decode(w)) for t, w in rules[len(seed):]], origin, sources)
 
     if args.rest_dir:
         args.rest_dir.mkdir(parents=True, exist_ok=True)

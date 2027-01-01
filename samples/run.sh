@@ -6,7 +6,7 @@ cd "$(dirname "$0")" || exit 1
 # Folder with the scripts.
 TOOLS=../tools
 # The header the firmware is built with: users/<name>/private/autocorrect_dictionary.h in your userspace.
-# autocorrect_replacements.h is written next to it.
+# autocorrect_replacements.h and autocorrect_metadata.h are written next to it.
 OUTPUT=out/autocorrect_dictionary.h
 
 # Own vocabulary and typo candidates from chat history: own_<name>.txt, stems_en.txt, out/own_candidates.tsv
@@ -21,12 +21,13 @@ python3 $TOOLS/gen.py || exit 1
 
 python3 $TOOLS/compile_dictionary.py \
     --layout $TOOLS/polish.json \
-    --manual seed_pl.tsv \
-    --manual seed_en.tsv \
+    --seed seed_pl.tsv \
+    --seed seed_en.tsv \
     --ranked out/typos_pl.tsv:3 \
     --ranked out/typos_en.tsv:1 \
     --budget 163840 \
     --max-length 20 \
+    --description "PL/EN 3:1" \
     --output "$OUTPUT" \
     --list out/dictionary.tsv \
     --rest-dir out

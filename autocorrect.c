@@ -8,10 +8,12 @@ ASSERT_COMMUNITY_MODULES_MIN_API_VERSION(1, 1, 3);
 #if __has_include("private/autocorrect_dictionary.h")
 #    include "private/autocorrect_dictionary.h"
 #    include "private/autocorrect_replacements.h"
+#    include "private/autocorrect_metadata.h"
 #else
 #    pragma message "No private/autocorrect_dictionary.h: building with the small sample dictionary"
 #    include "samples/autocorrect_dictionary.h"
 #    include "samples/autocorrect_replacements.h"
+#    include "samples/autocorrect_metadata.h"
 #endif
 
 #ifdef AUTOCORRECT_ENABLE
@@ -592,6 +594,26 @@ void ac_toggle(void) {
 
 bool ac_is_enabled(void) {
     return enabled;
+}
+
+unsigned long ac_get_dictionary_id(void) {
+    return ac_dictionary_metadata.dictionary_id;
+}
+
+unsigned long ac_get_rule_count(void) {
+    return ac_dictionary_metadata.rule_count;
+}
+
+unsigned long ac_get_seed_rule_count(void) {
+    return ac_dictionary_metadata.seed_rule_count;
+}
+
+unsigned long ac_get_dictionary_size(void) {
+    return ac_dictionary_metadata.dictionary_size;
+}
+
+const char* ac_get_dictionary_description(void) {
+    return ac_dictionary_metadata.description;
 }
 
 //----------------------- QMK hooks

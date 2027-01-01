@@ -1,1 +1,1 @@
-SRC += dictionary.c
+SRC += dictionary.c counter_store.c

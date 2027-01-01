@@ -152,7 +152,7 @@ flowchart TD
 
 `compile_dictionary.py` fills the dictionary in this order:
 
-1. all recorded typos (option `--manual`),
+1. all recorded typos (option `--seed`),
 2. generated typos (option `--ranked`), the highest score first, until the room runs out. The number after the
    colon sets the proportion: in `samples/run.sh` three Polish typos to one English.
 
@@ -307,8 +307,8 @@ Only the small examples in [samples/](samples/) are distributed with the module.
 
 ## Without a private dictionary
 
-The firmware uses `private/autocorrect_dictionary.h` and `private/autocorrect_replacements.h` from your userspace. If
-there are none, it is built with the same two files from `samples/`, a few dozen rules that only show that the module works, and the compiler prints a
+The firmware uses `autocorrect_dictionary.h`, `autocorrect_replacements.h` and `autocorrect_metadata.h` from the
+`private/` folder of your userspace. If there are none, it is built with the same three files from `samples/`, a few dozen rules that only show that the module works, and the compiler prints a
 message about it. After changing the sample lists make it again with `samples/make_sample_dictionary.sh`.
 
 `samples/run.sh` generates a full-size dictionary from the same samples, in a few minutes.
@@ -416,7 +416,7 @@ example.
 ```sh
 python3 $TOOLS/compile_dictionary.py \
     --layout $TOOLS/polish.json \
-    --manual seed_pl.tsv --manual seed_en.tsv \
+    --seed seed_pl.tsv --seed seed_en.tsv \
     --ranked out/typos_pl.tsv:3 --ranked out/typos_en.tsv:1 \
     --max-length 20 \
     --output /path/to/userspace/users/<name>/private/autocorrect_dictionary.h \
@@ -424,8 +424,12 @@ python3 $TOOLS/compile_dictionary.py \
     --rest-dir out
 ```
 
-The second header, `autocorrect_replacements.h`, is written next to the first one. Both come from one run and work only
-together: copy both. `--budget` limits their total size. The format is described at the top of `compile_dictionary.py`.
+Two more headers, `autocorrect_replacements.h` and `autocorrect_metadata.h`, are written next to the first one. All
+three come from one run and work only together: copy them all. `--budget` limits their total size. The format is described at the top of `compile_dictionary.py`.
+
+`autocorrect_metadata.h` tells what is in the dictionary: the number of rules and of seed rules, the size, the text given
+with `--description` and an identifier. The identifier is a checksum of the rules; `--dictionary-id` sets another one.
+The firmware reads them with the `ac_get_*()` functions of `autocorrect.h`, for example for a status report.
 
 All options are described in the [module README](../README.md#compiler-options).
 

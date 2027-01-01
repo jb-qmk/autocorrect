@@ -155,7 +155,7 @@ line starting with `#` is a comment. A line that is neither is an error.
 ```sh
 python3 $TOOLS/compile_dictionary.py \
     --layout $TOOLS/polish.json \
-    --manual seed_pl.tsv --manual seed_en.tsv \
+    --seed seed_pl.tsv --seed seed_en.tsv \
     --ranked out/typos_pl.tsv:4 --ranked out/typos_en.tsv:1 \
     --max-length 20 \
     --output /path/to/userspace/users/<name>/private/autocorrect_dictionary.h \
