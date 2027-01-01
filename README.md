@@ -1,5 +1,5 @@
 
-> Project in development, can be modified 
+Project in development, can be modified 
 
 # Dictionary tools
 
