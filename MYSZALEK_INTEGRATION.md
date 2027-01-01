@@ -4,8 +4,9 @@ How the module is wired into the author's own userspace.
 
 ## Dictionary
 
-The generated dictionary is private and lives in `users/jbanaszczyk/private/autocorrect_dictionary.h`. The module
-includes it as `private/autocorrect_dictionary.h`, and falls back to `samples/sample_dictionary.h` when it is missing.
+The generated dictionary is private and lives in `users/jbanaszczyk/private/`: `autocorrect_dictionary.h` and
+`autocorrect_replacements.h`, always made together by `compile_dictionary.py`. The module includes them as `private/...`,
+and falls back to the same files in `samples/` when they are missing.
 The compiler is in `tools/`.
 
 ## `layouts/tkl_ansi/jbanaszczyk/keymap.json`

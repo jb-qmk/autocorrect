@@ -302,7 +302,7 @@ Z modułem rozpowszechniane są tylko małe przykłady w [samples/](samples/).
 ## Bez prywatnego słownika
 
 Firmware używa `private/autocorrect_dictionary.h` z userspace. Jeśli go nie ma, budowany jest z
-`samples/sample_dictionary.h`: to kilkadziesiąt reguł, które pokazują tylko, że moduł działa, a kompilator wypisuje
+`samples/autocorrect_dictionary.h`: to kilkadziesiąt reguł, które pokazują tylko, że moduł działa, a kompilator wypisuje
 o tym komunikat. Po zmianie list w `samples/` trzeba go utworzyć ponownie: `samples/make_sample_dictionary.sh`.
 
 `samples/run.sh` generuje z tych samych przykładów słownik pełnej wielkości, w kilka minut.

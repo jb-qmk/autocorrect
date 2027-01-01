@@ -7,17 +7,26 @@ ASSERT_COMMUNITY_MODULES_MIN_API_VERSION(1, 1, 3);
 
 #if __has_include("private/autocorrect_dictionary.h")
 #    include "private/autocorrect_dictionary.h"
+#    include "private/autocorrect_replacements.h"
 #else
 #    pragma message "No private/autocorrect_dictionary.h: building with the small sample dictionary"
-#    include "samples/sample_dictionary.h"
+#    include "samples/autocorrect_dictionary.h"
+#    include "samples/autocorrect_replacements.h"
 #endif
 
 #ifdef AUTOCORRECT_ENABLE
 #    error "Disable QMK built-in Autocorrect when using this module"
 #endif
 
-_Static_assert(AC_DICTIONARY_FORMAT == 1, "Unsupported dictionary format");
-_Static_assert(AC_WORD_MAX_LENGTH > 0 && AC_WORD_MAX_LENGTH <= UINT8_MAX, "Invalid word length");
+_Static_assert(AC_DICTIONARY_FORMAT == 2, "Unsupported dictionary format: run tools/compile_dictionary.py again");
+_Static_assert(AC_WORD_MAX_LENGTH > 0 && AC_WORD_MAX_LENGTH <= 63, "The dictionary stores the number of backspaces in 6 bits");
+
+static const ac_dictionary_t dictionary = {
+    .trie = ac_dictionary,
+    .trie_size = sizeof(ac_dictionary),
+    .replacements = ac_replacements,
+    .replacements_size = sizeof(ac_replacements),
+};
 
 // Defined in quantum.c, declared in no header.
 extern uint8_t extract_mod_bits(uint16_t code);
@@ -330,7 +339,7 @@ static bool find_correction(correction_t* correction) {
     for (uint8_t i = 0; i < word.length; ++i)
         symbols[i] = word.letters[i].symbol;
     ac_match_t match;
-    if (!ac_dictionary_match(ac_dictionary, sizeof(ac_dictionary), symbols, word.length, &match))
+    if (!ac_dictionary_match(&dictionary, symbols, word.length, &match))
         return false;
     *correction = (correction_t){
         .match = match,

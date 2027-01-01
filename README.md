@@ -301,14 +301,14 @@ Do not publish your working folder without thinking about it:
 - `own_*.txt` and `out/own_candidates.tsv` are made from private conversations. A list of words gives away the names
   of projects and people.
 - `seed_*.tsv` usually come from the same conversations.
-- `autocorrect_dictionary.h` contains all recorded typos.
+- `autocorrect_dictionary.h` and `autocorrect_replacements.h` contain all recorded typos and their corrections.
 
 Only the small examples in [samples/](samples/) are distributed with the module.
 
 ## Without a private dictionary
 
-The firmware uses `private/autocorrect_dictionary.h` from your userspace. If there is none, it is built with
-`samples/sample_dictionary.h`, a few dozen rules that only show that the module works, and the compiler prints a
+The firmware uses `private/autocorrect_dictionary.h` and `private/autocorrect_replacements.h` from your userspace. If
+there are none, it is built with the same two files from `samples/`, a few dozen rules that only show that the module works, and the compiler prints a
 message about it. After changing the sample lists make it again with `samples/make_sample_dictionary.sh`.
 
 `samples/run.sh` generates a full-size dictionary from the same samples, in a few minutes.
@@ -423,6 +423,9 @@ python3 $TOOLS/compile_dictionary.py \
     --list out/dictionary.tsv \
     --rest-dir out
 ```
+
+The second header, `autocorrect_replacements.h`, is written next to the first one. Both come from one run and work only
+together: copy both. `--budget` limits their total size. The format is described at the top of `compile_dictionary.py`.
 
 All options are described in the [module README](../README.md#compiler-options).
 

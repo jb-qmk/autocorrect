@@ -10,4 +10,4 @@ python3 ../tools/compile_dictionary.py \
     --ranked typos_pl.tsv:3 \
     --ranked typos_en.tsv:1 \
     --max-length 20 \
-    --output sample_dictionary.h
+    --output autocorrect_dictionary.h

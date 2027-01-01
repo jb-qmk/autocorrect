@@ -8,7 +8,17 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools'))
-from compile_dictionary import Alphabet, compile_rules, encode_rules, fit, interleave, read_rules
+from compile_dictionary import Alphabet, CompiledDictionary, ReplacementPool, compile_rules, encode_rules, fit, interleave, read_rules
+
+
+SHORT_OFFSET_LIMIT = 1 << 9
+SHORT_OFFSET_HIGH_BIT = 1 << 8
+LONG_OFFSET_HIGH_BIT = 1 << 16
+
+
+class Dictionary(c.Structure):
+    _fields_ = [('trie', c.POINTER(c.c_uint8)), ('trie_size', c.c_size_t),
+                ('replacements', c.POINTER(c.c_uint8)), ('replacements_size', c.c_size_t)]
 
 
 class Match(c.Structure):
@@ -20,22 +30,24 @@ def buffer(data):
 
 
 class Matcher:
-    def __init__(self, library, blob):
-        self.data = buffer(blob)
+    def __init__(self, library, compiled):
+        self.trie = buffer(compiled.trie)
+        self.replacements = buffer(compiled.replacements)
+        self.dictionary = Dictionary(self.trie, len(self.trie), self.replacements, len(self.replacements))
         self.fn = library.ac_dictionary_match
-        self.fn.argtypes = [c.POINTER(c.c_uint8), c.c_size_t, c.POINTER(c.c_uint8), c.c_size_t, c.POINTER(Match)]
+        self.fn.argtypes = [c.POINTER(Dictionary), c.POINTER(c.c_uint8), c.c_size_t, c.POINTER(Match)]
         self.fn.restype = c.c_bool
 
     def __call__(self, word):
         match = Match()
-        if not self.fn(self.data, len(self.data), buffer(word), len(word), c.byref(match)):
+        if not self.fn(c.byref(self.dictionary), buffer(word), len(word), c.byref(match)):
             return None
         return word[:len(word) - match.backspaces] + c.string_at(match.suffix, match.suffix_length)
 
 
-def verify(library, rules, blob):
+def verify(library, rules, compiled):
     expected = dict(rules)
-    matcher = Matcher(library, blob)
+    matcher = Matcher(library, compiled)
     for typo, correction in rules:
         assert matcher(typo) == correction, (typo, correction, matcher(typo))
     assert matcher(b'') is None
@@ -48,6 +60,33 @@ def verify(library, rules, blob):
     return negatives
 
 
+def verify_pool(library, rng):
+    """Every kind of reference: empty, short and long, each with and without the high offset bit."""
+    symbols = range(1, 53)
+    shared = [(b'\x01\x02', b'\x01\x03\x04'), (b'\x01\x02\x05', b'\x01\x03\x04')]
+    pool = ReplacementPool(shared, symbols)
+    assert pool.data.count(b'\x02\x03\x04') == 1
+    assert pool.reference(*shared[0])[1:] == pool.reference(*shared[1])[1:]
+    assert pool.reference(*shared[0])[0] != pool.reference(*shared[1])[0]
+
+    rules = {bytes((1,)) + bytes(rng.choices(symbols, k=8)): bytes(rng.choices(range(2, 53), k=12)) for _ in range(8000)}
+    rules[b'\x07\x08'] = b'\x07'
+    rules = list(rules.items())
+    offsets = ReplacementPool(rules, symbols).offsets.values()
+    assert 0 in offsets
+    assert any(SHORT_OFFSET_HIGH_BIT <= offset < SHORT_OFFSET_LIMIT for offset in offsets)
+    assert any(SHORT_OFFSET_LIMIT <= offset < LONG_OFFSET_HIGH_BIT for offset in offsets)
+    assert any(offset >= LONG_OFFSET_HIGH_BIT for offset in offsets)
+    compiled = compile_rules(rules, symbols)
+    verify(library, rules, compiled)
+
+    for replacements in (compiled.replacements[:1], compiled.replacements[:SHORT_OFFSET_LIMIT]):
+        matcher = Matcher(library, CompiledDictionary(compiled.trie, replacements, 0, 0))
+        found = [matcher(typo) for typo, _ in rules]
+        assert None in found and all(match in (None, correction) for match, (_, correction) in zip(found, rules))
+    print('Replacement pool checks passed')
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--data', type=Path)
@@ -58,16 +97,18 @@ def main():
         subprocess.run(['cc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-pedantic', '-shared', '-fPIC',
                         str(ROOT / 'dictionary.c'), '-o', str(so)], check=True)
         library = c.CDLL(str(so))
+        symbols = alphabet.symbols.values()
         examples = [('ab', 'a'), ('cab', 'car'), ('abc', 'abca'), ('ba', 'ab'), ('źć', 'ćź')]
         rules, _, _ = encode_rules(alphabet, examples, [], 16)
-        verify(library, rules, compile_rules(rules))
-        verify(library, [], compile_rules([]))
+        verify(library, rules, compile_rules(rules, symbols))
+        verify(library, [], compile_rules([], symbols))
         rng = random.Random(42)
         random_rules = {bytes(rng.choices(range(1, 53), k=rng.randrange(1, 17))):
                         bytes(rng.choices(range(1, 53), k=rng.randrange(1, 17))) for _ in range(5000)}
         random_rules = list(random_rules.items())
-        negatives = verify(library, random_rules, compile_rules(random_rules))
+        negatives = verify(library, random_rules, compile_rules(random_rules, range(1, 53)))
         print(f'Synthetic: {len(random_rules)} positive and {negatives} negative checks passed')
+        verify_pool(library, rng)
         if not args.data:
             return
         raw = list(interleave([([r[:2] for r in read_rules(p)], 1) for p in sorted(args.data.glob('typos*.tsv'))]))
@@ -82,16 +123,16 @@ def main():
             else:
                 budgets = [80 * 1024, 120 * 1024, 160 * 1024]
             for budget in budgets:
-                rules, blob = fit(manual, ranked, budget)
-                negatives = verify(library, rules, blob)
+                rules, compiled = fit(manual, ranked, symbols, budget)
+                negatives = verify(library, rules, compiled)
                 expected = dict(rules)
                 coverage = {name: sum(expected.get(alphabet.encode(t)) == alphabet.encode(w) for t, w in rows)
                             for name, rows in seed_groups.items()}
-                print(f'{name}: budget={budget//1024} kB; rules={len(rules)}; bytes={len(blob)}; '
+                print(f'{name}: budget={budget//1024} kB; rules={len(rules)}; bytes={compiled.size}; '
                       f'manual={len(manual)}; max_length={max_length}; skipped={skipped}; negatives={negatives}; coverage={coverage}')
                 if len(rules) - len(manual) < len(ranked):
                     try:
-                        compile_rules(manual + ranked[:len(rules)-len(manual)+1], budget)
+                        compile_rules(manual + ranked[:len(rules)-len(manual)+1], symbols, budget)
                     except OverflowError:
                         pass
                     else:

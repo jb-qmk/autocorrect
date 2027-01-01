@@ -6,6 +6,7 @@ cd "$(dirname "$0")" || exit 1
 # Folder with the scripts.
 TOOLS=../tools
 # The header the firmware is built with: users/<name>/private/autocorrect_dictionary.h in your userspace.
+# autocorrect_replacements.h is written next to it.
 OUTPUT=out/autocorrect_dictionary.h
 
 # Own vocabulary and typo candidates from chat history: own_<name>.txt, stems_en.txt, out/own_candidates.tsv

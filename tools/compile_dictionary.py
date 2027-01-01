@@ -1,22 +1,50 @@
 #!/usr/bin/env python3
+"""Compiles typo lists into the two arrays used by dictionary.c.
+
+ac_dictionary[] is a trie of the typos, read from their last letter to the first. A node starts with a header byte
+(terminal flag, run flag, count), followed by a reference if the node ends a typo, and by its children: either a run
+of letters with a single way on, or a table of 3-byte entries (6-bit symbol, 18-bit offset of the child).
+
+A reference says how to correct the typo: how many letters to delete, and which replacement to type.
+
+    byte 0      bit 7: long offset, bit 6: the highest bit of the offset, bits 0-5: number of backspaces
+    byte 1      low byte of the offset
+    byte 2      long offset only: middle byte of the offset
+
+ac_replacements[] is the pool of replacements, each one a length byte and its symbols. A replacement is the part of the
+corrected word that differs from the typo, so many rules share one. The short, 9-bit offset reaches the beginning of
+the pool, where the most used replacements are. Offset 0 is the empty replacement.
+"""
 
 import argparse
 import json
-from pathlib import Path
+from collections import Counter
 from itertools import islice
+from pathlib import Path
+from typing import NamedTuple
+
+DICTIONARY_FORMAT = 2
+REPLACEMENTS_HEADER_NAME = 'autocorrect_replacements.h'
 
 MAX_OFFSET = 1 << 18
 TERMINAL = 0x80
 RUN = 0x40
 COUNT = 0x3f
 
+LONG_OFFSET = 0x80
+HIGH_OFFSET_BIT = 0x40
+MAX_BACKSPACES = 0x3f
+SHORT_OFFSET_BITS = 9
+LONG_OFFSET_BITS = 17
+MAX_REPLACEMENT_LENGTH = 0xff
+
 
 class Node:
-    __slots__ = ('children', 'replacement')
+    __slots__ = ('children', 'reference')
 
     def __init__(self):
         self.children = {}
-        self.replacement = None
+        self.reference = None
 
 
 class Alphabet:
@@ -73,17 +101,56 @@ def interleave(sources):
         sources = remaining
 
 
-def replacement(typo, correction):
+def difference(typo, correction):
+    """(how many letters to delete from the end of the typo, what to type instead)"""
     common = 0
     for a, b in zip(typo, correction):
         if a != b:
             break
         common += 1
-    suffix = correction[common:]
-    return bytes((len(typo) - common, len(suffix))) + suffix
+    return len(typo) - common, correction[common:]
 
 
-def build_trie(rules):
+class ReplacementPool:
+    """Single symbols first, in the order of their codes, then the longer replacements, the most used first."""
+
+    def __init__(self, rules, symbols):
+        uses = Counter(difference(typo, correction)[1] for typo, correction in rules)
+        single = [bytes((symbol,)) for symbol in sorted(symbols)]
+        longer = sorted((suffix for suffix in uses if len(suffix) > 1), key=lambda suffix: (-uses[suffix], suffix))
+        self.data = bytearray(1)
+        self.offsets = {b'': 0}
+        for suffix in single + longer:
+            self.offsets[suffix] = len(self.data)
+            self.data.append(len(suffix))
+            self.data.extend(suffix)
+        if len(self.data) > 1 << LONG_OFFSET_BITS:
+            raise OverflowError('Replacement pool is too big for its offsets')
+
+    def reference(self, typo, correction):
+        backspaces, suffix = difference(typo, correction)
+        offset = self.offsets[suffix]
+        if offset < 1 << SHORT_OFFSET_BITS:
+            low_bytes, width_flag = 1, 0
+        else:
+            low_bytes, width_flag = 2, LONG_OFFSET
+        high_bit = HIGH_OFFSET_BIT if offset >> 8 * low_bytes else 0
+        low_bits = offset & ((1 << 8 * low_bytes) - 1)
+        return bytes((width_flag | high_bit | backspaces,)) + low_bits.to_bytes(low_bytes, 'little')
+
+
+class CompiledDictionary(NamedTuple):
+    trie: bytes
+    replacements: bytes
+    short_references: int
+    long_references: int
+
+    @property
+    def size(self):
+        return len(self.trie) + len(self.replacements)
+
+
+def build_trie(rules, pool):
     root = Node()
     for typo, correction in rules:
         node = root
@@ -93,7 +160,7 @@ def build_trie(rules):
                 child = Node()
                 node.children[symbol] = child
             node = child
-        node.replacement = replacement(typo, correction)
+        node.reference = pool.reference(typo, correction)
     return root
 
 
@@ -102,25 +169,25 @@ def serialize(root, limit=MAX_OFFSET):
 
     def emit(node):
         offset = len(data)
-        flags = TERMINAL if node.replacement is not None else 0
+        flags = TERMINAL if node.reference is not None else 0
         path = []
         tail = node
         if len(tail.children) == 1:
             while len(tail.children) == 1 and len(path) < COUNT:
                 symbol, tail = next(iter(tail.children.items()))
                 path.append(symbol)
-                if tail.replacement is not None:
+                if tail.reference is not None:
                     break
             data.append(flags | RUN | len(path))
-            if node.replacement is not None:
-                data.extend(node.replacement)
+            if node.reference is not None:
+                data.extend(node.reference)
             data.extend(path)
             emit(tail)
         else:
             children = sorted(node.children.items())
             data.append(flags | len(children))
-            if node.replacement is not None:
-                data.extend(node.replacement)
+            if node.reference is not None:
+                data.extend(node.reference)
             start = len(data)
             data.extend(bytes(3 * len(children)))
             for i, (symbol, child) in enumerate(children):
@@ -136,22 +203,26 @@ def serialize(root, limit=MAX_OFFSET):
     return bytes(data)
 
 
-def compile_rules(rules, budget=MAX_OFFSET):
-    return serialize(build_trie(rules), budget)
+def compile_rules(rules, symbols, budget=MAX_OFFSET):
+    """`symbols`: every symbol of the alphabet. `budget`: the limit of the trie and the replacements together."""
+    pool = ReplacementPool(rules, symbols)
+    trie = serialize(build_trie(rules, pool), budget - len(pool.data))
+    long_references = sum(bool(pool.reference(typo, correction)[0] & LONG_OFFSET) for typo, correction in rules)
+    return CompiledDictionary(trie, bytes(pool.data), len(rules) - long_references, long_references)
 
 
-def fit(manual, ranked, budget):
-    blob = compile_rules(manual, budget)
+def fit(manual, ranked, symbols, budget):
+    compiled = compile_rules(manual, symbols, budget)
     lo, hi = 0, len(ranked)
     while lo < hi:
         mid = (lo + hi + 1) // 2
         try:
-            candidate = compile_rules(manual + ranked[:mid], budget)
+            candidate = compile_rules(manual + ranked[:mid], symbols, budget)
         except OverflowError:
             hi = mid - 1
         else:
-            lo, blob = mid, candidate
-    return manual + ranked[:lo], blob
+            lo, compiled = mid, candidate
+    return manual + ranked[:lo], compiled
 
 
 def encode_rules(alphabet, manual_rows, ranked_rows, max_length):
@@ -160,7 +231,7 @@ def encode_rules(alphabet, manual_rows, ranked_rows, max_length):
 
     def encode(row):
         typo, correction = map(alphabet.encode, row)
-        if not 0 < len(typo) <= max_length or not 0 < len(correction) <= 255 or typo == correction:
+        if not 0 < len(typo) <= max_length or not 0 < len(correction) <= MAX_REPLACEMENT_LENGTH or typo == correction:
             raise ValueError(f'Invalid rule: {row!r}')
         return typo, correction
 
@@ -203,14 +274,22 @@ def write_tsv(path, rules, kinds):
             out.write(f'{typo}\t{correction}\t{kinds.get((typo, correction), "manual")}\n')
 
 
-def write_header(path, blob, max_length):
+def write_array_header(path, name, data, defines=()):
     with Path(path).open('w', encoding='ascii') as out:
         out.write('#pragma once\n#include <stdint.h>\n\n')
-        out.write(f'#define AC_DICTIONARY_FORMAT 1\n#define AC_WORD_MAX_LENGTH {max_length}\n')
-        out.write(f'static const uint8_t ac_dictionary[{len(blob)}] = {{\n')
-        for i in range(0, len(blob), 16):
-            out.write('    ' + ', '.join(f'0x{x:02x}' for x in blob[i:i+16]) + ',\n')
+        out.writelines(f'#define {macro} {value}\n' for macro, value in defines)
+        out.write(f'static const uint8_t {name}[{len(data)}] = {{\n')
+        for i in range(0, len(data), 16):
+            out.write('    ' + ', '.join(f'0x{x:02x}' for x in data[i:i+16]) + ',\n')
         out.write('};\n')
+
+
+def write_headers(dictionary_path, compiled, max_length):
+    """The replacements go to a second file in the same folder."""
+    dictionary_path = Path(dictionary_path)
+    write_array_header(dictionary_path, 'ac_dictionary', compiled.trie,
+                       [('AC_DICTIONARY_FORMAT', DICTIONARY_FORMAT), ('AC_WORD_MAX_LENGTH', max_length)])
+    write_array_header(dictionary_path.with_name(REPLACEMENTS_HEADER_NAME), 'ac_replacements', compiled.replacements)
 
 
 def print_ranked_tail(selected, origin, sources):
@@ -234,10 +313,11 @@ def main():
     parser.add_argument('--ranked', action='append', default=[], type=ranked_source, metavar='FILE[:SHARE]',
                         help='Rules to choose from, best first. With several files, SHARE rules are taken from each '
                              'in turn (default 1)')
-    parser.add_argument('--budget', type=int, default=160 * 1024)
+    parser.add_argument('--budget', type=int, default=160 * 1024,
+                        help='Flash for the dictionary and its replacements together, in bytes')
     parser.add_argument('--max-length', type=int, default=16)
     parser.add_argument('--nwords', type=int, help='Maximum total number of rules, including manual rules')
-    parser.add_argument('--output', type=Path, help='QMK dictionary header')
+    parser.add_argument('--output', type=Path, help=f'QMK dictionary header. {REPLACEMENTS_HEADER_NAME} is written next to it')
     parser.add_argument('--list', type=Path, help='TSV of the rules in the dictionary, in the order they were added')
     parser.add_argument('--rest-dir', type=Path,
                         help='Folder for the ranked rules left out of the dictionary, one <name>_rest.tsv per ranked '
@@ -247,7 +327,7 @@ def main():
         parser.error('At least one output is required')
     if args.nwords is not None and args.nwords < 0:
         parser.error('Invalid rule count limit')
-    if not 1 <= args.budget <= MAX_OFFSET or not 1 <= args.max_length <= 255:
+    if not 1 <= args.budget <= MAX_OFFSET or not 1 <= args.max_length <= MAX_BACKSPACES:
         parser.error('Invalid budget or maximum word length')
     manual_rows = [(typo, correction) for path in args.manual for typo, correction, _ in read_rules(path)]
     sources = [(path, share, [(typo, correction) for typo, correction, _ in read_rules(path)])
@@ -266,10 +346,10 @@ def main():
     manual, ranked, skipped = encode_rules(alphabet, manual_rows, [row for _, _, row in entries], args.max_length)
     if args.nwords is not None:
         ranked = ranked[:args.nwords - len(manual)]
-    rules, blob = fit(manual, ranked, args.budget)
+    rules, compiled = fit(manual, ranked, alphabet.symbols.values(), args.budget)
     if args.output:
         args.output.parent.mkdir(parents=True, exist_ok=True)
-        write_header(args.output, blob, args.max_length)
+        write_headers(args.output, compiled, args.max_length)
     kinds = {}
     for path in args.manual + [path for path, _ in args.ranked]:
         for typo, correction, kind in read_rules(path):
@@ -277,7 +357,9 @@ def main():
     if args.list:
         args.list.parent.mkdir(parents=True, exist_ok=True)
         write_tsv(args.list, [(alphabet.decode(typo), alphabet.decode(correction)) for typo, correction in rules], kinds)
-    print(f'{len(rules)} rules ({len(manual)} manual, {len(rules)-len(manual)} ranked), {len(blob)} bytes, {skipped} unsupported ranked rules')
+    print(f'{len(rules)} rules ({len(manual)} manual, {len(rules)-len(manual)} ranked), {compiled.size} bytes, {skipped} unsupported ranked rules')
+    print(f'  trie: {len(compiled.trie)} bytes, replacements: {len(compiled.replacements)} bytes, '
+          f'references: {compiled.short_references} short, {compiled.long_references} long')
     print_ranked_tail([(alphabet.decode(t), alphabet.decode(w)) for t, w in rules[len(manual):]], origin, sources)
 
     if args.rest_dir:

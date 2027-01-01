@@ -1,33 +1,68 @@
 #include "dictionary.h"
 
-bool ac_dictionary_match(const uint8_t* dictionary, size_t dictionary_size, const uint8_t* word, size_t word_length, ac_match_t* match) {
+enum {
+    NODE_IS_TERMINAL = 0x80,
+    NODE_IS_RUN = 0x40,
+    NODE_COUNT_MASK = 0x3f,
+
+    REFERENCE_IS_LONG = 0x80,
+    REFERENCE_HIGH_OFFSET_BIT = 0x40,
+    REFERENCE_BACKSPACES_MASK = 0x3f,
+
+    CHILD_SIZE = 3,
+    CHILD_SYMBOL_BITS = 6,
+    CHILD_SYMBOL_MASK = 0x3f,
+};
+
+static size_t reference_size(uint8_t first_byte) {
+    return first_byte & REFERENCE_IS_LONG ? 3 : 2;
+}
+
+static size_t replacement_offset(const uint8_t* reference) {
+    const size_t high_bit = reference[0] & REFERENCE_HIGH_OFFSET_BIT ? 1 : 0;
+    if (reference[0] & REFERENCE_IS_LONG)
+        return high_bit << 16 | (size_t)reference[2] << 8 | reference[1];
+    return high_bit << 8 | reference[1];
+}
+
+static bool read_match(const ac_dictionary_t* dictionary, const uint8_t* reference, size_t word_length, ac_match_t* match) {
+    const uint8_t backspaces = reference[0] & REFERENCE_BACKSPACES_MASK;
+    const size_t offset = replacement_offset(reference);
+    if (backspaces > word_length || offset >= dictionary->replacements_size)
+        return false;
+
+    const uint8_t suffix_length = dictionary->replacements[offset];
+    const size_t suffix_offset = offset + 1;
+    if (dictionary->replacements_size - suffix_offset < suffix_length)
+        return false;
+
+    *match = (ac_match_t){
+        .backspaces = backspaces,
+        .suffix_length = suffix_length,
+        .suffix = dictionary->replacements + suffix_offset,
+    };
+    return true;
+}
+
+bool ac_dictionary_match(const ac_dictionary_t* dictionary, const uint8_t* word, size_t word_length, ac_match_t* match) {
+    const uint8_t* const trie = dictionary->trie;
+    const size_t trie_size = dictionary->trie_size;
     size_t offset = 0;
     size_t remaining = word_length;
 
     if (!word_length)
         return false;
 
-    while (offset < dictionary_size) {
-        const uint8_t header = dictionary[offset++];
-        const size_t count = header & 0x3f;
+    while (offset < trie_size) {
+        const uint8_t header = trie[offset++];
+        const size_t count = header & NODE_COUNT_MASK;
 
-        if (header & 0x80) {
-            if (dictionary_size - offset < 2)
+        if (header & NODE_IS_TERMINAL) {
+            if (offset >= trie_size || trie_size - offset < reference_size(trie[offset]))
                 return false;
-            const uint8_t backspaces = dictionary[offset++];
-            const uint8_t suffix_length = dictionary[offset++];
-            if (dictionary_size - offset < suffix_length)
-                return false;
-            if (!remaining) {
-                if (backspaces > word_length)
-                    return false;
-                *match = (ac_match_t){
-                    .backspaces = backspaces,
-                    .suffix_length = suffix_length,
-                    .suffix = dictionary + offset};
-                return true;
-            }
-            offset += suffix_length;
+            if (!remaining)
+                return read_match(dictionary, trie + offset, word_length, match);
+            offset += reference_size(trie[offset]);
         } else if (!remaining) {
             return false;
         }
@@ -35,22 +70,22 @@ bool ac_dictionary_match(const uint8_t* dictionary, size_t dictionary_size, cons
         if (!count)
             return false;
 
-        if (header & 0x40) {
-            if (remaining < count || dictionary_size - offset < count)
+        if (header & NODE_IS_RUN) {
+            if (remaining < count || trie_size - offset < count)
                 return false;
             for (size_t i = 0; i < count; ++i)
-                if (word[--remaining] != dictionary[offset++])
+                if (word[--remaining] != trie[offset++])
                     return false;
         } else {
-            if (dictionary_size - offset < count * 3)
+            if (trie_size - offset < count * CHILD_SIZE)
                 return false;
             const uint8_t symbol = word[--remaining];
             bool found = false;
-            for (size_t i = 0; i < count; ++i, offset += 3) {
-                const uint32_t entry = (uint32_t)dictionary[offset] | ((uint32_t)dictionary[offset + 1] << 8) | ((uint32_t)dictionary[offset + 2] << 16);
-                if ((entry & 0x3f) == symbol) {
-                    const size_t target = entry >> 6;
-                    if (target <= offset || target >= dictionary_size)
+            for (size_t i = 0; i < count; ++i, offset += CHILD_SIZE) {
+                const uint32_t child = (uint32_t)trie[offset] | ((uint32_t)trie[offset + 1] << 8) | ((uint32_t)trie[offset + 2] << 16);
+                if ((child & CHILD_SYMBOL_MASK) == symbol) {
+                    const size_t target = child >> CHILD_SYMBOL_BITS;
+                    if (target <= offset || target >= trie_size)
                         return false;
                     offset = target;
                     found = true;
