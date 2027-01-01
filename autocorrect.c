@@ -1,4 +1,6 @@
 #include "autocorrect.h"
+#include "correction_statistics.h"
+#include "counter_store.h"
 #include "dictionary.h"
 #include "quantum.h"
 #include <string.h>
@@ -20,8 +22,10 @@ ASSERT_COMMUNITY_MODULES_MIN_API_VERSION(1, 1, 3);
 #    error "Disable QMK built-in Autocorrect when using this module"
 #endif
 
-_Static_assert(AC_DICTIONARY_FORMAT == 2, "Unsupported dictionary format: run tools/compile_dictionary.py again");
+_Static_assert(AC_DICTIONARY_FORMAT == 3, "Unsupported dictionary format: run tools/compile_dictionary.py again");
 _Static_assert(AC_WORD_MAX_LENGTH > 0 && AC_WORD_MAX_LENGTH <= 63, "The dictionary stores the number of backspaces in 6 bits");
+
+_Static_assert(AC_STATISTICS_COUNTER_COUNT <= COUNTER_STORE_COUNTER_COUNT, "The dictionary uses more counters than there are");
 
 static const ac_dictionary_t dictionary = {
     .trie = ac_dictionary,
@@ -381,6 +385,7 @@ typedef struct {
     word_t typed;
     uint8_t kept_length;
     uint8_t replacement_length;
+    uint8_t counter;
     keystroke_t separator;
 } undo_t;
 
@@ -398,6 +403,7 @@ static void undo_arm(const correction_t* correction, keystroke_t separator) {
         .typed = word,
         .kept_length = correction->kept_length,
         .replacement_length = correction->match.suffix_length,
+        .counter = correction->match.counter,
         .separator = separator,
     };
 }
@@ -417,6 +423,7 @@ static void undo_correction(void) {
         tap_code16(keycode_of(undo.typed.letters[i]));
     tap_code16(has_shift(undo.separator) ? S(undo.separator.keycode) : undo.separator.keycode);
     restore_mods(held);
+    ac_statistics_count_undo(undo.counter);
     undo_disarm();
     start_new_word();
 }
@@ -500,6 +507,7 @@ static void correct_word(keystroke_t separator) {
     if (is_undoable_separator(separator))
         undo_arm(&correction, separator);
     apply_correction(&correction);
+    ac_statistics_count_correction(correction.match.counter);
 }
 
 static void track(keystroke_t key) {
@@ -616,6 +624,14 @@ const char* ac_get_dictionary_description(void) {
     return ac_dictionary_metadata.description;
 }
 
+const char* ac_get_dictionary_json(void) {
+    return ac_dictionary_metadata.json;
+}
+
+uint16_t ac_get_statistics_counter_count(void) {
+    return AC_STATISTICS_COUNTER_COUNT;
+}
+
 //----------------------- QMK hooks
 
 void eeconfig_init_autocorrect_datablock(void) {
@@ -628,6 +644,7 @@ void keyboard_post_init_autocorrect(void) {
     uint8_t stored;
     eeconfig_read_autocorrect_datablock(&stored, 0, sizeof(stored));
     enabled = stored != 0;
+    ac_statistics_init(ac_get_dictionary_id());
     keyboard_post_init_autocorrect_kb();
 }
 
@@ -649,6 +666,12 @@ bool process_record_autocorrect(uint16_t keycode, keyrecord_t* record) {
             if (record->event.pressed)
                 ac_toggle();
             return false;
+        case ACX_STATS_FLUSH:
+            if (record->event.pressed) {
+                ac_statistics_flush();
+                dprintf("Autocorrect statistics: %s\n", ac_statistics_are_persistent() ? "written" : "not persistent");
+            }
+            return false;
         default:
             break;
     }
@@ -658,6 +681,11 @@ bool process_record_autocorrect(uint16_t keycode, keyrecord_t* record) {
         return process_keypress(keycode, record);
     process_keyrelease(record);
     return true;
+}
+
+void housekeeping_task_autocorrect(void) {
+    housekeeping_task_autocorrect_kb();
+    ac_statistics_task();
 }
 
 void suspend_wakeup_init_autocorrect(void) {

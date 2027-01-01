@@ -15,7 +15,7 @@ enum {
 };
 
 static size_t reference_size(uint8_t first_byte) {
-    return first_byte & REFERENCE_IS_LONG ? 3 : 2;
+    return first_byte & REFERENCE_IS_LONG ? 4 : 3;
 }
 
 static size_t replacement_offset(const uint8_t* reference) {
@@ -40,6 +40,7 @@ static bool read_match(const ac_dictionary_t* dictionary, const uint8_t* referen
         .backspaces = backspaces,
         .suffix_length = suffix_length,
         .suffix = dictionary->replacements + suffix_offset,
+        .counter = reference[reference_size(reference[0]) - 1],
     };
     return true;
 }

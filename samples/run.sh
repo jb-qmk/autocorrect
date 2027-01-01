@@ -30,4 +30,5 @@ python3 $TOOLS/compile_dictionary.py \
     --description "PL/EN 3:1" \
     --output "$OUTPUT" \
     --list out/dictionary.tsv \
-    --rest-dir out
+    --rest-dir out \
+    --archive-dir out/archive

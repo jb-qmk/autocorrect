@@ -291,6 +291,7 @@ them by hand. `dict/` and `out/` are made again.
 | `out/own_candidates.tsv`          | probable typos found in the imported text     | `own_words.py`                   | you                                               |
 | `out/dictionary.tsv`              | the rules of the dictionary                   | `compile_dictionary.py`          | you                                               |
 | `out/typos_{pl,en}_rest.tsv`      | generated typos that did not fit              | `compile_dictionary.py`          | optional, `ahk2espanso.py`                        |
+| `archive/<dictionary id>/`        | copies of the files a dictionary was made from | `compile_dictionary.py`         | you, to understand old statistics                 |
 
 `dict/`, `out/` and unedited `words_*.txt` can be deleted at any time: the scripts make them again.
 
@@ -313,10 +314,52 @@ message about it. After changing the sample lists make it again with `samples/ma
 
 `samples/run.sh` generates a full-size dictionary from the same samples, in a few minutes.
 
+## Statistics
+
+The keyboard counts its corrections, to show which part of the dictionary is worth its space and which mistakes are
+really made. It does not count single rules. One counter covers:
+
+- one kind of mistake in one seed file, or
+- one kind of mistake in one slice of the ranked rules; the slices have equal size, the first one holds the best rules,
+- and one more counts the corrections taken back with Backspace. Such a correction is removed from its own counter.
+
+```sh
+python3 tools/correction_statistics.py retrieve statistics.json
+python3 tools/correction_statistics.py show statistics.json
+python3 tools/correction_statistics.py restore statistics.json
+```
+
+`retrieve` changes nothing in the keyboard. `restore` replaces its counters, for example after the EEPROM was cleared,
+and works only with the dictionary the file comes from. The keyboard must be connected with a cable. If it is not found,
+add `--interface` with the number of its Raw HID interface.
+
+Do not read the totals as weights for `gen.toml`. A mistake is counted only if there is a rule for it, so a kind with many
+rules always collects more corrections than a kind with few.
+
+Counters survive a power loss only if the firmware is built with `#define AC_STATS_EEPROM_ENABLE`. They take the last
+part of the EEPROM, outside the settings of QMK. Do not use it with an EEPROM emulated in the Flash of the MCU: QMK
+rewrites all of it from time to time, and a power loss at that moment loses everything stored there.
+`ACX_STATS_FLUSH` writes the counters at once, normally it happens after every few corrections.
+
+A new dictionary has a new identifier and starts from zero. To understand old statistics later, keep the files the
+dictionary was made from: `compile_dictionary.py --archive-dir FOLDER` copies them to a subfolder named after the
+identifier. They are as private as the dictionary.
+
+Raw HID reports must be passed to the module:
+
+```c
+#include "statistics_raw_hid.h"
+
+void raw_hid_receive(uint8_t* data, uint8_t length) {
+    ac_statistics_raw_hid_receive(data, length); // false: the report is not for this module
+}
+```
+
 ## Script reference
 
 The packages in `requirements.txt` are needed by `gen.py` (`wordfreq` only for the first export of the frequencies;
-`morfeusz2` and `spylls` are spelling dictionaries that work offline) and by `ahk2espanso.py` (`pyyaml`).
+`morfeusz2` and `spylls` are spelling dictionaries that work offline), by `ahk2espanso.py` (`pyyaml`) and by
+`correction_statistics.py` (`hidapi`).
 
 ### `own_words.py`: your vocabulary
 

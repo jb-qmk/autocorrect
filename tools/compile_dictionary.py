@@ -10,6 +10,7 @@ A reference says how to correct the typo: how many letters to delete, and which 
     byte 0      bit 7: long offset, bit 6: the highest bit of the offset, bits 0-5: number of backspaces
     byte 1      low byte of the offset
     byte 2      long offset only: middle byte of the offset
+    last byte   the counter that counts the corrections made by this rule, see CounterLayout
 
 ac_replacements[] is the pool of replacements, each one a length byte and its symbols. A replacement is the part of the
 corrected word that differs from the typo, so many rules share one. The short, 9-bit offset reaches the beginning of
@@ -21,15 +22,20 @@ the same one.
 
 import argparse
 import json
+import math
+import shutil
 import zlib
 from collections import Counter
 from itertools import islice
 from pathlib import Path
 from typing import NamedTuple
 
-DICTIONARY_FORMAT = 2
+DICTIONARY_FORMAT = 3
 REPLACEMENTS_HEADER_NAME = 'autocorrect_replacements.h'
 METADATA_HEADER_NAME = 'autocorrect_metadata.h'
+
+MAX_COUNTERS = 128  # COUNTER_STORE_COUNTER_COUNT in the firmware
+UNDO_COUNTER = 0    # the same in correction_statistics.c
 
 MAX_OFFSET = 1 << 18
 TERMINAL = 0x80
@@ -132,7 +138,7 @@ class ReplacementPool:
         if len(self.data) > 1 << LONG_OFFSET_BITS:
             raise OverflowError('Replacement pool is too big for its offsets')
 
-    def reference(self, typo, correction):
+    def reference(self, typo, correction, counter):
         backspaces, suffix = difference(typo, correction)
         offset = self.offsets[suffix]
         if offset < 1 << SHORT_OFFSET_BITS:
@@ -141,7 +147,7 @@ class ReplacementPool:
             low_bytes, width_flag = 2, LONG_OFFSET
         high_bit = HIGH_OFFSET_BIT if offset >> 8 * low_bytes else 0
         low_bits = offset & ((1 << 8 * low_bytes) - 1)
-        return bytes((width_flag | high_bit | backspaces,)) + low_bits.to_bytes(low_bytes, 'little')
+        return bytes((width_flag | high_bit | backspaces,)) + low_bits.to_bytes(low_bytes, 'little') + bytes((counter,))
 
 
 class CompiledDictionary(NamedTuple):
@@ -155,26 +161,76 @@ class CompiledDictionary(NamedTuple):
         return len(self.trie) + len(self.replacements)
 
 
+class CounterLayout(NamedTuple):
+    """Which counter of corrections belongs to which rules.
+
+    Counter 0 counts the corrections taken back with Backspace. Then every seed file has one counter for each kind of
+    mistake. The rest is for the ranked rules: their list is cut into slices of equal size, and every slice has one
+    counter for each kind of mistake.
+    """
+    seed_files: list
+    seed_kinds: list
+    ranked_kinds: list
+    slice_size: int
+    slice_count: int
+
+    @property
+    def first_ranked_counter(self):
+        return UNDO_COUNTER + 1 + len(self.seed_files) * len(self.seed_kinds)
+
+    @property
+    def counter_count(self):
+        return self.first_ranked_counter + self.slice_count * len(self.ranked_kinds)
+
+    def seed_counter(self, file_index, kind):
+        return UNDO_COUNTER + 1 + file_index * len(self.seed_kinds) + self.seed_kinds.index(kind)
+
+    def slice_counter(self, slice_index, kind):
+        return self.first_ranked_counter + slice_index * len(self.ranked_kinds) + self.ranked_kinds.index(kind)
+
+    def ranked_counter(self, position, kind):
+        return self.slice_counter(position // self.slice_size, kind)
+
+
+def plan_counters(seed_files, seed_kinds, ranked_kinds):
+    """`seed_kinds`, `ranked_kinds`: the kind of mistake of every seed rule and of every selected ranked rule."""
+    layout = CounterLayout(list(seed_files), sorted(set(seed_kinds)), sorted(set(ranked_kinds)), 1, 0)
+    if not ranked_kinds:
+        return layout
+    max_slices = (MAX_COUNTERS - layout.first_ranked_counter) // len(layout.ranked_kinds)
+    if max_slices < 1:
+        raise ValueError('Too many seed files or kinds of mistakes for the counters')
+    slice_size = math.ceil(len(ranked_kinds) / max_slices)
+    return layout._replace(slice_size=slice_size, slice_count=math.ceil(len(ranked_kinds) / slice_size))
+
+
 class Metadata(NamedTuple):
     dictionary_id: int
     rule_count: int
     seed_rule_count: int
     dictionary_size: int
     description: str
+    layout: CounterLayout
+
+    def to_json(self):
+        fields = self._asdict() | {'dictionary_id': f'0x{self.dictionary_id:08x}', 'layout': self.layout._asdict()}
+        return json.dumps(fields, separators=(',', ':'))
 
 
-def fingerprint(rules, seed_rule_count):
-    """Depends on the rules, on their order and on where the ranked ones start."""
-    checksum = zlib.crc32(seed_rule_count.to_bytes(4, 'little'))
-    for word in (word for rule in rules for word in rule):
-        checksum = zlib.crc32(bytes((len(word),)) + word, checksum)
+def fingerprint(rules, counters, layout):
+    """Depends on the rules, on their order and on the meaning of the counters."""
+    checksum = zlib.crc32(json.dumps(layout).encode())
+    for typo, correction in rules:
+        for word in (typo, correction):
+            checksum = zlib.crc32(bytes((len(word),)) + word, checksum)
+        checksum = zlib.crc32(bytes((counters[typo],)), checksum)
     return checksum
 
 
-def describe(rules, seed_rule_count, compiled, description='', dictionary_id=None):
+def describe(rules, seed_rule_count, compiled, counters, layout, description='', dictionary_id=None):
     if dictionary_id is None:
-        dictionary_id = fingerprint(rules, seed_rule_count)
-    return Metadata(dictionary_id, len(rules), seed_rule_count, compiled.size, description)
+        dictionary_id = fingerprint(rules, counters, layout)
+    return Metadata(dictionary_id, len(rules), seed_rule_count, compiled.size, description, layout)
 
 
 def dictionary_id_argument(text):
@@ -192,7 +248,7 @@ def description_argument(text):
     return text
 
 
-def build_trie(rules, pool):
+def build_trie(rules, pool, counters):
     root = Node()
     for typo, correction in rules:
         node = root
@@ -202,7 +258,7 @@ def build_trie(rules, pool):
                 child = Node()
                 node.children[symbol] = child
             node = child
-        node.reference = pool.reference(typo, correction)
+        node.reference = pool.reference(typo, correction, counters.get(typo, UNDO_COUNTER))
     return root
 
 
@@ -245,11 +301,12 @@ def serialize(root, limit=MAX_OFFSET):
     return bytes(data)
 
 
-def compile_rules(rules, symbols, budget=MAX_OFFSET):
-    """`symbols`: every symbol of the alphabet. `budget`: the limit of the trie and the replacements together."""
+def compile_rules(rules, symbols, budget=MAX_OFFSET, counters=None):
+    """`symbols`: every symbol of the alphabet. `budget`: the limit of the trie and the replacements together.
+    `counters`: the counter of every typo. They do not change the size, so they may be left out to measure it."""
     pool = ReplacementPool(rules, symbols)
-    trie = serialize(build_trie(rules, pool), budget - len(pool.data))
-    long_references = sum(bool(pool.reference(typo, correction)[0] & LONG_OFFSET) for typo, correction in rules)
+    trie = serialize(build_trie(rules, pool, counters or {}), budget - len(pool.data))
+    long_references = sum(bool(pool.reference(typo, correction, 0)[0] & LONG_OFFSET) for typo, correction in rules)
     return CompiledDictionary(trie, bytes(pool.data), len(rules) - long_references, long_references)
 
 
@@ -334,12 +391,15 @@ def write_metadata_header(path, metadata):
     Path(path).write_text(f"""#pragma once
 #include "dictionary.h"
 
+#define AC_STATISTICS_COUNTER_COUNT {metadata.layout.counter_count}
+
 static const ac_dictionary_metadata_t ac_dictionary_metadata = {{
     .dictionary_id = 0x{metadata.dictionary_id:08x},
     .rule_count = {metadata.rule_count},
     .seed_rule_count = {metadata.seed_rule_count},
     .dictionary_size = {metadata.dictionary_size},
     .description = {c_string(metadata.description)},
+    .json = {c_string(metadata.to_json())},
 }};
 """, encoding='ascii')
 
@@ -351,6 +411,28 @@ def write_headers(dictionary_path, compiled, metadata, max_length):
                        [('AC_DICTIONARY_FORMAT', DICTIONARY_FORMAT), ('AC_WORD_MAX_LENGTH', max_length)])
     write_array_header(dictionary_path.with_name(REPLACEMENTS_HEADER_NAME), 'ac_replacements', compiled.replacements)
     write_metadata_header(dictionary_path.with_name(METADATA_HEADER_NAME), metadata)
+
+
+def archive(folder, args, metadata):
+    """Keeps everything needed to understand the statistics of this dictionary later."""
+    folder = folder / f'{metadata.dictionary_id:08x}'
+    folder.mkdir(parents=True, exist_ok=True)
+
+    def keep(path, name):
+        shutil.copyfile(path, folder / name)
+        return name
+
+    inputs = {
+        'layout': keep(args.layout, f'layout_{Path(args.layout).name}'),
+        'seed': [keep(path, f'seed_{number}_{Path(path).name}') for number, path in enumerate(args.seed, 1)],
+        'ranked': [{'file': keep(path, f'ranked_{number}_{path.name}'), 'share': share}
+                   for number, (path, share) in enumerate(args.ranked, 1)],
+    }
+    parameters = {'budget': args.budget, 'max_length': args.max_length, 'nwords': args.nwords}
+    (folder / 'dictionary.json').write_text(
+        json.dumps({'metadata': json.loads(metadata.to_json()), 'inputs': inputs, 'parameters': parameters}, indent=2),
+        encoding='utf-8')
+    return folder
 
 
 def print_ranked_tail(selected, origin, sources):
@@ -390,6 +472,9 @@ def main():
     parser.add_argument('--rest-dir', type=Path,
                         help='Folder for the ranked rules left out of the dictionary, one <name>_rest.tsv per ranked '
                              'file')
+    parser.add_argument('--archive-dir', type=Path,
+                        help='Folder for copies of the input files, in a subfolder named after the dictionary '
+                             'identifier')
     args = parser.parse_args()
     if not (args.output or args.rest_dir or args.list):
         parser.error('At least one output is required')
@@ -415,22 +500,36 @@ def main():
     if args.nwords is not None:
         ranked = ranked[:args.nwords - len(seed)]
     rules, compiled = fit(seed, ranked, alphabet.symbols.values(), args.budget)
-    metadata = describe(rules, len(seed), compiled, args.description, args.dictionary_id)
-    if args.output:
-        args.output.parent.mkdir(parents=True, exist_ok=True)
-        write_headers(args.output, compiled, metadata, args.max_length)
+
     kinds = {}
+    seed_file_of = {}
     for path in args.seed + [path for path, _ in args.ranked]:
         for typo, correction, kind in read_rules(path):
             kinds.setdefault((typo, correction), kind)
+    for file_index, path in enumerate(args.seed):
+        for typo, _, _ in read_rules(path):
+            seed_file_of.setdefault(typo, file_index)
+    words = [(alphabet.decode(typo), alphabet.decode(correction)) for typo, correction in rules]
+    first_kinds = [kinds[rule].partition(',')[0] for rule in words]
+    layout = plan_counters([Path(path).name for path in args.seed], first_kinds[:len(seed)], first_kinds[len(seed):])
+    counters = {}
+    for position, ((typo, _), (word, _), kind) in enumerate(zip(rules, words, first_kinds)):
+        counters[typo] = (layout.seed_counter(seed_file_of[word], kind) if position < len(seed)
+                          else layout.ranked_counter(position - len(seed), kind))
+    compiled = compile_rules(rules, alphabet.symbols.values(), args.budget, counters)
+    metadata = describe(rules, len(seed), compiled, counters, layout, args.description, args.dictionary_id)
+    if args.output:
+        args.output.parent.mkdir(parents=True, exist_ok=True)
+        write_headers(args.output, compiled, metadata, args.max_length)
     if args.list:
         args.list.parent.mkdir(parents=True, exist_ok=True)
-        write_tsv(args.list, [(alphabet.decode(typo), alphabet.decode(correction)) for typo, correction in rules], kinds)
+        write_tsv(args.list, words, kinds)
     print(f'{len(rules)} rules ({len(seed)} seed, {len(rules)-len(seed)} ranked), {compiled.size} bytes, {skipped} unsupported ranked rules')
     print(f'  dictionary id: 0x{metadata.dictionary_id:08x}')
     print(f'  trie: {len(compiled.trie)} bytes, replacements: {len(compiled.replacements)} bytes, '
           f'references: {compiled.short_references} short, {compiled.long_references} long')
-    print_ranked_tail([(alphabet.decode(t), alphabet.decode(w)) for t, w in rules[len(seed):]], origin, sources)
+    print(f'  counters: {layout.counter_count}, {layout.slice_count} slices of {layout.slice_size} ranked rules')
+    print_ranked_tail(words[len(seed):], origin, sources)
 
     if args.rest_dir:
         args.rest_dir.mkdir(parents=True, exist_ok=True)
@@ -440,6 +539,11 @@ def main():
             rest = left_out(rows, corrected)
             write_tsv(target, rest, kinds)
             print(f'  {target.name}: {len(rest)} rules left out of the dictionary')
+
+    if args.archive_dir:
+        folder = archive(args.archive_dir, args, metadata)
+        write_tsv(folder / 'rules.tsv', words, kinds)
+        print(f'  inputs archived in {folder}')
 
 
 if __name__ == '__main__':

@@ -111,8 +111,8 @@ static uint16_t update_checksum(uint16_t checksum, const void* data, size_t size
 
 // Pages of another owner or of another geometry must not pass the check,
 // so both are part of every checksum.
-static uint16_t calculate_checksum_seed(uint16_t owner_id) {
-    const uint16_t identity[] = {owner_id, COUNTER_STORE_COUNTER_COUNT, JOURNAL_PAGE_COUNT};
+static uint16_t calculate_checksum_seed(uint32_t owner_id) {
+    const uint32_t identity[] = {owner_id, COUNTER_STORE_COUNTER_COUNT, JOURNAL_PAGE_COUNT};
     return update_checksum(CHECKSUM_START, identity, sizeof(identity));
 }
 
@@ -313,14 +313,20 @@ static bool holds_no_page_of_this_owner(uint32_t newest_sequence) {
 
 //----------------------- Interface
 
-void counter_store_init(uint16_t owner_id) {
+static void forget_everything(void) {
     memset(counters, 0, sizeof(counters));
     memset(storage_page_of, NOT_STORED, sizeof(storage_page_of));
     memset(stored_sequence_of, 0, sizeof(stored_sequence_of));
     memset(journal_sequence, 0, sizeof(journal_sequence));
     memset(journal_changed_pages, 0, sizeof(journal_changed_pages));
     pending_change_count = 0;
+    next_sequence = 1;
+    pages_to_erase = 0;
     has_failed = false;
+}
+
+void counter_store_init(uint32_t owner_id) {
+    forget_everything();
     checksum_seed = calculate_checksum_seed(owner_id);
 
     load_counter_pages();
@@ -350,6 +356,17 @@ void counter_store_decrement(uint8_t counter) {
 
 uint16_t counter_store_read(uint8_t counter) {
     return is_counter(counter) ? counters[counter] : 0;
+}
+
+void counter_store_replace_all(const uint16_t* values) {
+    forget_everything();
+    memcpy(counters, values, COUNTER_STORE_COUNTER_COUNT * sizeof(counters[0]));
+
+    pages_to_erase = COUNTER_STORE_PAGE_COUNT;
+    while (!has_failed && pages_to_erase > 0)
+        erase_next_page();
+    for (uint8_t counter_page = 0; !has_failed && counter_page < COUNTER_PAGE_COUNT; counter_page++)
+        write_counter_page(counter_page);
 }
 
 void counter_store_task(void) {

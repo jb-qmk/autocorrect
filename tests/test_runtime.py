@@ -1,5 +1,6 @@
 import argparse
 import ctypes as c
+import json
 import random
 import subprocess
 import sys
@@ -8,7 +9,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools'))
-from compile_dictionary import Alphabet, compile_rules, describe, encode_rules, interleave, read_rules, write_headers
+from compile_dictionary import Alphabet, compile_rules, describe, encode_rules, interleave, plan_counters, read_rules, write_headers
+from correction_statistics import Keyboard, explain
 
 A = 4
 SPACE, ENTER, TAB = 44, 40, 43
@@ -20,6 +22,7 @@ SHIFT_KEY = 225
 SHIFTED = 0x0200
 RA_LAYER = 0x7e40
 ACX_OFF = 0x7d01
+ACX_STATS_FLUSH = 0x7d03
 AUTOREPEAT_SUSPECTED_AFTER_MS = 200
 EXAMPLES = [('jset', 'jest'), ('sie', 'się'), ('sąm', 'sam'), ('zą', 'ąż'), ('szet', 'szed')]
 
@@ -40,6 +43,13 @@ class Host:
         self.lib.ac_get_rule_count.restype = c.c_ulong
         self.lib.ac_get_seed_rule_count.restype = c.c_ulong
         self.lib.ac_get_dictionary_description.restype = c.c_char_p
+        self.lib.ac_get_dictionary_json.restype = c.c_char_p
+        self.lib.ac_statistics_read.restype = c.c_uint16
+        self.lib.ac_statistics_read.argtypes = [c.c_uint8]
+        self.lib.ac_statistics_are_persistent.restype = c.c_bool
+        self.lib.ac_statistics_raw_hid_receive.restype = c.c_bool
+        self.lib.mock_sent_report.restype = c.POINTER(c.c_uint8)
+        self.lib.mock_lowest_written_address.restype = c.c_size_t
         self.lib.mock_eeprom.restype = c.c_uint8
         self.lib.mock_set_eeprom.argtypes = [c.c_uint8]
         self.lib.mock_advance.argtypes = [c.c_uint32]
@@ -52,10 +62,22 @@ class Host:
         self.lib.mock_caps_word.argtypes = [c.c_bool]
         self.lib.mock_caps.argtypes = [c.c_bool]
 
+    def exchange_report(self, report):
+        if not self.lib.ac_statistics_raw_hid_receive((c.c_uint8 * len(report))(*report), len(report)):
+            return b''
+        return c.string_at(self.lib.mock_sent_report(), 32)
+
+    def counters(self):
+        return Keyboard(self.exchange_report).retrieve()[1]
+
+    def restart(self):
+        self.lib.keyboard_post_init_autocorrect()
+
     def expect_metadata(self, metadata):
+        assert json.loads(self.lib.ac_get_dictionary_json()) == json.loads(metadata.to_json())
         found = (self.lib.ac_get_dictionary_id(), self.lib.ac_get_rule_count(), self.lib.ac_get_seed_rule_count(),
                  self.lib.ac_get_dictionary_size(), self.lib.ac_get_dictionary_description().decode('ascii'))
-        assert found == metadata, (found, metadata)
+        assert found == metadata[:-1], (found, metadata)
 
     def reset(self):
         self.lib.mock_reset()
@@ -93,11 +115,15 @@ class Host:
         assert self.text() == expected, (self.text(), expected)
 
 
+SOURCES = ['autocorrect.c', 'dictionary.c', 'correction_statistics.c', 'statistics_raw_hid.c']
+WITH_EEPROM = ('-DAC_STATS_EEPROM_ENABLE', str(ROOT / 'counter_store.c'))
+
+
 def build(tmp, name, extra=()):
     so = tmp / f'{name}.so'
     subprocess.run(['cc', '-std=gnu11', '-O2', '-Wall', '-Wextra', '-Werror', '-shared', '-fPIC',
                     *extra, '-I', str(ROOT / 'tests/mock'), '-I', str(ROOT), '-I', str(tmp),
-                    str(ROOT / 'autocorrect.c'), str(ROOT / 'dictionary.c'),
+                    *(str(ROOT / name) for name in SOURCES),
                     str(ROOT / 'tests/mock/host.c'), '-o', str(so)], check=True)
     return Host(so)
 
@@ -466,6 +492,79 @@ def exercise_state(host, alphabet):
     return count
 
 
+def exercise_statistics(host, alphabet, metadata, persistent):
+    """Rules of EXAMPLES: counters 1 and 2 are the seed rules, the ranked ones have their own."""
+    e = alphabet.encode
+    keyboard = Keyboard(host.exchange_report)
+    host.restart()
+    keyboard.restore(metadata.dictionary_id, [0] * metadata.layout.counter_count)
+    dictionary, counters, is_persistent = keyboard.retrieve()
+    assert dictionary == json.loads(metadata.to_json())
+    assert is_persistent == persistent == host.lib.ac_statistics_are_persistent()
+    assert len(counters) == metadata.layout.counter_count and not any(counters)
+    counter_of_jset = metadata.layout.seed_counter(0, 'swap')
+
+    def correct(ending=SPACE):
+        host.reset()
+        host.type(e('jset'))
+        host.key(ending)
+
+    def expect(corrections, undone):
+        counters = host.counters()
+        assert (counters[counter_of_jset], counters[0]) == (corrections, undone), counters
+        assert sum(counters) == corrections + undone
+        explained = explain(dictionary, counters)
+        assert explained['undone'] == undone and explained['seed'][0]['kinds']['swap'] == corrections
+
+    correct()
+    expect(1, 0)
+    host.key(BACKSPACE)
+    expect(0, 1)
+    host.key(BACKSPACE)
+    expect(0, 1)
+    correct(ENTER)
+    host.key(BACKSPACE)
+    expect(1, 1)
+    host.reset()
+    host.type(e('jest'))
+    host.key(SPACE)
+    expect(1, 1)
+
+    host.key(ACX_STATS_FLUSH)
+    host.restart()
+    expect(*((1, 1) if persistent else (0, 0)))
+    for _ in range(40):
+        correct()
+        host.lib.housekeeping_task_autocorrect()
+    host.restart()
+    survived = host.counters()[counter_of_jset]
+    assert 33 <= survived <= 41 if persistent else survived == 0, survived
+
+    saved = [(7919 * index) % 65536 for index in range(metadata.layout.counter_count)]
+    saved[counter_of_jset] = 65535
+    keyboard.restore(metadata.dictionary_id, saved)
+    assert host.counters() == saved
+    correct()
+    assert host.counters() == saved, 'A full counter must not wrap'
+    try:
+        keyboard.restore(metadata.dictionary_id ^ 1, [0] * metadata.layout.counter_count)
+    except RuntimeError as error:
+        assert 'another dictionary' in str(error)
+    else:
+        raise AssertionError('Statistics of another dictionary were accepted')
+    try:
+        keyboard.restore(metadata.dictionary_id, saved[:-1])
+    except RuntimeError as error:
+        assert 'out of order' in str(error)
+    else:
+        raise AssertionError('Incomplete statistics were accepted')
+    assert host.counters() == saved
+    host.restart()
+    assert host.counters() == (saved if persistent else [0] * len(saved))
+    assert host.exchange_report(b'SEC1'.ljust(32, b'\0')) == b'', 'A report of another module was taken'
+    assert host.lib.mock_lowest_written_address() == (2048 - 896 if persistent else 2048)
+
+
 def is_letter(value):
     return 1 <= (value & 0x7f) <= 52
 
@@ -540,8 +639,13 @@ def main():
         tmp = Path(td)
         (tmp / 'private').mkdir()
         header = tmp / 'private/autocorrect_dictionary.h'
-        compiled = compile_rules(rules, alphabet.symbols.values())
-        metadata = describe(rules, 2, compiled, r'PL/EN "3:1" \n', 0xfedcba98)
+        kinds = ['swap', 'strip', 'drop', 'extend', 'subst']
+        layout = plan_counters(['seed.tsv'], kinds[:2], kinds[2:])
+        counters = [layout.seed_counter(0, kind) for kind in kinds[:2]]
+        counters += [layout.ranked_counter(position, kind) for position, kind in enumerate(kinds[2:])]
+        counters = {typo: counter for (typo, _), counter in zip(rules, counters)}
+        compiled = compile_rules(rules, alphabet.symbols.values(), counters=counters)
+        metadata = describe(rules, 2, compiled, counters, layout, r'PL/EN "3:1" \n', 0xfedcba98)
         write_headers(header, compiled, metadata, 20)
         host = build(tmp, 'runtime')
         host.expect_metadata(metadata)
@@ -550,6 +654,10 @@ def main():
         print(f'{exercise_rollover(host, alphabet)} rollover checks passed')
         print(f'{exercise_autorepeat(host, alphabet)} autorepeat checks passed')
         print(f'{exercise_state(host, alphabet)} state checks passed')
+        exercise_statistics(host, alphabet, metadata, persistent=False)
+        with_eeprom = build(tmp, 'with_eeprom', WITH_EEPROM)
+        exercise_statistics(with_eeprom, alphabet, metadata, persistent=True)
+        print('Statistics checks passed, in RAM and in the EEPROM')
         for max_hold in (150, 450):
             print(f'Random typing, keys held up to {max_hold} ms: {fuzz(host, alphabet, max_hold)} corrections, all of real typos')
         for option in ('NO_ACTION_ONESHOT', 'NO_ACTION_TAPPING'):
@@ -565,7 +673,7 @@ def main():
             seed, ranked, _ = encode_rules(alphabet, seed, ranked, 20)
             rules = seed + ranked[:300]
             compiled = compile_rules(rules, alphabet.symbols.values())
-            write_headers(header, compiled, describe(rules, len(seed), compiled), 20)
+            write_headers(header, compiled, describe(rules, len(seed), compiled, {typo: 0 for typo, _ in rules}, plan_counters([], [], [])), 20)
             host = build(tmp, 'real_data')
             for typo, correction in rules:
                 host.reset()

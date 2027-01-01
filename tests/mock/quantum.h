@@ -48,6 +48,8 @@
 #define ACX_ON 0x7d00
 #define ACX_OFF 0x7d01
 #define ACX_TOG 0x7d02
+#define ACX_STATS_FLUSH 0x7d03
+#define dprintf(...) ((void)0)
 #define CAPS_WORD_ENABLE
 
 typedef struct {
@@ -86,6 +88,7 @@ led_t host_keyboard_led_state(void);
 bool is_caps_word_on(void);
 bool process_record_autocorrect_kb(uint16_t keycode, keyrecord_t* record);
 void suspend_wakeup_init_autocorrect_kb(void);
+void housekeeping_task_autocorrect_kb(void);
 void eeconfig_update_autocorrect_datablock(const void* data, uint32_t offset, uint32_t length);
 void eeconfig_read_autocorrect_datablock(void* data, uint32_t offset, uint32_t length);
 void keyboard_post_init_autocorrect_kb(void);

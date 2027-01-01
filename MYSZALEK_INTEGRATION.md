@@ -44,7 +44,26 @@ help_register_ulong("Autocorrect seed rules", "%lu", ac_get_seed_rule_count);
 help_register_ulong("Autocorrect dictionary size", "%lu B", ac_get_dictionary_size);
 help_register_string("Autocorrect dictionary description", ac_get_dictionary_description);
 help_register_ulong("Autocorrect dictionary ID", "0x%08lX", ac_get_dictionary_id);
+help_register_bool("Autocorrect statistics persistent", ac_statistics_are_persistent);
 ```
+
+`ACX_STATS_FLUSH` is on RightAlt + F12.
+
+## Statistics
+
+`AC_STATS_EEPROM_ENABLE` is defined in `keyboards/jbanaszczyk/k1_version_6/config.h` only. The EEPROM of the K1 Pro is
+emulated in Flash, so its counters stay in RAM.
+
+`users/jbanaszczyk/raw_hid_dispatcher.c` shares Raw HID between the modules:
+
+```c
+void raw_hid_receive(uint8_t* data, uint8_t length) {
+    if (!secrets_raw_hid_receive(data, length))
+        ac_statistics_raw_hid_receive(data, length);
+}
+```
+
+After adding a keycode to `qmk_module.json` run `qmk clean`: a build does not notice the change by itself.
 
 ## `users/jbanaszczyk/digraphs.c`
 

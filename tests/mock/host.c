@@ -1,5 +1,7 @@
 #include "quantum.h"
 #include "autocorrect.h"
+#include "eeprom.h"
+#include "raw_hid.h"
 #include <string.h>
 #include <assert.h>
 
@@ -64,6 +66,33 @@ bool process_record_autocorrect_kb(uint16_t keycode, keyrecord_t* record) {
     return true;
 }
 void suspend_wakeup_init_autocorrect_kb(void) {
+}
+void housekeeping_task_autocorrect_kb(void) {
+}
+
+static uint8_t eeprom_content[TOTAL_EEPROM_BYTE_COUNT];
+static size_t lowest_written_address = TOTAL_EEPROM_BYTE_COUNT;
+void eeprom_read_block(void* data, const void* address, size_t size) {
+    assert((uintptr_t)address + size <= TOTAL_EEPROM_BYTE_COUNT);
+    memcpy(data, eeprom_content + (uintptr_t)address, size);
+}
+void eeprom_write_block(const void* data, void* address, size_t size) {
+    assert((uintptr_t)address + size <= TOTAL_EEPROM_BYTE_COUNT);
+    if ((uintptr_t)address < lowest_written_address)
+        lowest_written_address = (uintptr_t)address;
+    memcpy(eeprom_content + (uintptr_t)address, data, size);
+}
+size_t mock_lowest_written_address(void) {
+    return lowest_written_address;
+}
+
+static uint8_t sent_report[32];
+void raw_hid_send(uint8_t* data, uint8_t size) {
+    assert(size == sizeof(sent_report));
+    memcpy(sent_report, data, size);
+}
+const uint8_t* mock_sent_report(void) {
+    return sent_report;
 }
 bool ac_is_transparent_keycode(uint16_t keycode) {
     return keycode == 0x7e40;

@@ -1,6 +1,9 @@
 {
   "module_name": "International Autocorrect",
   "maintainer": "jbanaszczyk",
+  "features": {
+    "raw": true
+  },
   "keycodes": [
     {
       "key": "ACX_ON"
@@ -10,6 +13,9 @@
     },
     {
       "key": "ACX_TOG"
+    },
+    {
+      "key": "ACX_STATS_FLUSH"
     }
   ],
   "license": "BSL-1.0"

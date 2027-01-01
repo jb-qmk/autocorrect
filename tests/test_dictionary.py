@@ -8,8 +8,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools'))
-from compile_dictionary import (Alphabet, CompiledDictionary, ReplacementPool, compile_rules, encode_rules, fingerprint, fit,
-                                interleave, read_rules)
+from compile_dictionary import (MAX_COUNTERS, Alphabet, CompiledDictionary, ReplacementPool, compile_rules, encode_rules, fingerprint, fit,
+                                interleave, plan_counters, read_rules)
 
 
 SHORT_OFFSET_LIMIT = 1 << 9
@@ -23,7 +23,8 @@ class Dictionary(c.Structure):
 
 
 class Match(c.Structure):
-    _fields_ = [('backspaces', c.c_uint8), ('suffix_length', c.c_uint8), ('suffix', c.POINTER(c.c_uint8))]
+    _fields_ = [('backspaces', c.c_uint8), ('suffix_length', c.c_uint8), ('suffix', c.POINTER(c.c_uint8)),
+                ('counter', c.c_uint8)]
 
 
 def buffer(data):
@@ -39,9 +40,14 @@ class Matcher:
         self.fn.argtypes = [c.POINTER(Dictionary), c.POINTER(c.c_uint8), c.c_size_t, c.POINTER(Match)]
         self.fn.restype = c.c_bool
 
-    def __call__(self, word):
+    def match(self, word):
         match = Match()
-        if not self.fn(c.byref(self.dictionary), buffer(word), len(word), c.byref(match)):
+        found = self.fn(c.byref(self.dictionary), buffer(word), len(word), c.byref(match))
+        return match if found else None
+
+    def __call__(self, word):
+        match = self.match(word)
+        if match is None:
             return None
         return word[:len(word) - match.backspaces] + c.string_at(match.suffix, match.suffix_length)
 
@@ -67,8 +73,8 @@ def verify_pool(library, rng):
     shared = [(b'\x01\x02', b'\x01\x03\x04'), (b'\x01\x02\x05', b'\x01\x03\x04')]
     pool = ReplacementPool(shared, symbols)
     assert pool.data.count(b'\x02\x03\x04') == 1
-    assert pool.reference(*shared[0])[1:] == pool.reference(*shared[1])[1:]
-    assert pool.reference(*shared[0])[0] != pool.reference(*shared[1])[0]
+    assert pool.reference(*shared[0], 0)[1:] == pool.reference(*shared[1], 0)[1:]
+    assert pool.reference(*shared[0], 0)[0] != pool.reference(*shared[1], 0)[0]
 
     rules = {bytes((1,)) + bytes(rng.choices(symbols, k=8)): bytes(rng.choices(range(2, 53), k=12)) for _ in range(8000)}
     rules[b'\x07\x08'] = b'\x07'
@@ -78,8 +84,12 @@ def verify_pool(library, rng):
     assert any(SHORT_OFFSET_HIGH_BIT <= offset < SHORT_OFFSET_LIMIT for offset in offsets)
     assert any(SHORT_OFFSET_LIMIT <= offset < LONG_OFFSET_HIGH_BIT for offset in offsets)
     assert any(offset >= LONG_OFFSET_HIGH_BIT for offset in offsets)
-    compiled = compile_rules(rules, symbols)
+    counters = {typo: rng.randrange(256) for typo, _ in rules}
+    compiled = compile_rules(rules, symbols, counters=counters)
     verify(library, rules, compiled)
+    assert compiled.size == compile_rules(rules, symbols).size
+    matcher = Matcher(library, compiled)
+    assert all(matcher.match(typo).counter == counters[typo] for typo, _ in rules)
 
     for replacements in (compiled.replacements[:1], compiled.replacements[:SHORT_OFFSET_LIMIT]):
         matcher = Matcher(library, CompiledDictionary(compiled.trie, replacements, 0, 0))
@@ -90,12 +100,32 @@ def verify_pool(library, rng):
 
 def verify_fingerprint():
     rules = [(b'\x01\x02', b'\x03'), (b'\x04', b'\x05\x06'), (b'\x07', b'\x08')]
-    variants = [(rules, 1), (rules, 2), (rules[:2], 1), (rules[::-1], 1),
-                ([(b'\x01', b'\x02\x03')] + rules[1:], 1)]
+    layout = plan_counters(['seed.tsv'], ['swap'], ['swap', 'miss'])
+    counters = {b'\x01\x02': 1, b'\x04': 2, b'\x07': 3, b'\x01': 1}
+    variants = [(rules, counters, layout), (rules, counters | {b'\x07': 2}, layout), (rules[:2], counters, layout),
+                (rules[::-1], counters, layout), ([(b'\x01', b'\x02\x03')] + rules[1:], counters, layout),
+                (rules, counters, plan_counters(['other.tsv'], ['swap'], ['swap', 'miss']))]
     fingerprints = {fingerprint(*variant) for variant in variants}
     assert len(fingerprints) == len(variants)
-    assert fingerprint(list(rules), 1) == fingerprint(rules, 1)
+    assert fingerprint(list(rules), dict(counters), layout) == fingerprint(rules, counters, layout)
     print('Dictionary identifier checks passed')
+
+
+def verify_counter_layout(rng):
+    kinds = ['double', 'drop', 'extend', 'insert', 'miss', 'shift', 'strip', 'subst', 'swap', 'vowel']
+    for seed_file_count in range(0, 4):
+        for ranked_rule_count in (0, 1, 7, 100, 12723):
+            files = [f'{index}.tsv' for index in range(seed_file_count)]
+            seed_kinds = kinds + ['alt', 'manual'] if files else []
+            ranked_kinds = [rng.choice(kinds) for _ in range(ranked_rule_count)]
+            layout = plan_counters(files, seed_kinds, ranked_kinds)
+            assert layout.counter_count <= MAX_COUNTERS
+            groups = [layout.seed_counter(index, kind) for index in range(seed_file_count) for kind in layout.seed_kinds]
+            groups += [layout.slice_counter(index, kind) for index in range(layout.slice_count) for kind in layout.ranked_kinds]
+            assert sorted(groups) == list(range(1, layout.counter_count)), 'Counters must not overlap'
+            used = {layout.ranked_counter(position, kind) for position, kind in enumerate(ranked_kinds)}
+            assert used <= set(groups[seed_file_count * len(layout.seed_kinds):])
+    print('Counter layout checks passed')
 
 
 def main():
@@ -121,6 +151,7 @@ def main():
         print(f'Synthetic: {len(random_rules)} positive and {negatives} negative checks passed')
         verify_pool(library, rng)
         verify_fingerprint()
+        verify_counter_layout(rng)
         if not args.data:
             return
         raw = list(interleave([([r[:2] for r in read_rules(p)], 1) for p in sorted(args.data.glob('typos*.tsv'))]))

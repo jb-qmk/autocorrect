@@ -30,13 +30,17 @@
 // Reads the counters from the storage. Pages written with another owner_id are ignored,
 // so a new owner_id starts with every counter at zero. Writes nothing.
 // The first write of a new owner erases the whole storage, one page per step.
-void counter_store_init(uint16_t owner_id);
+void counter_store_init(uint32_t owner_id);
 
 // Both change RAM only. A counter stays at 65535 when incremented and at 0 when decremented.
 void counter_store_increment(uint8_t counter);
 void counter_store_decrement(uint8_t counter);
 
 uint16_t counter_store_read(uint8_t counter);
+
+// Sets all COUNTER_STORE_COUNTER_COUNT counters and writes them now, over an erased storage.
+// Power lost before it returns leaves some of them at zero.
+void counter_store_replace_all(const uint16_t* values);
 
 // To be called repeatedly, for example from housekeeping_task. Writes at most one page per call,
 // and only when COUNTER_STORE_FLUSH_THRESHOLD changes wait in RAM.

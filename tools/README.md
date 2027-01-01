@@ -2,18 +2,19 @@
 
 Scripts that prepare the dictionary compiled into the firmware. Python 3. `gen.py` needs the packages in
 `requirements.txt`: `wordfreq` (first run only) and two offline spelling dictionaries, `morfeusz2` (Polish) and
-`spylls` (English). `ahk2espanso.py` needs `pyyaml`. The rest uses the standard library.
+`spylls` (English). `ahk2espanso.py` needs `pyyaml`, `correction_statistics.py` needs `hidapi`. The rest uses the standard library.
 
 `compile_dictionary.py` needs only rule files you provide (see the [module README](../README.md)). The other scripts
 are an optional pipeline that produces such files. The generator is tuned for Polish and English; the compiler is not.
 
-| Script                  | Purpose                                                                  |
-|-------------------------|--------------------------------------------------------------------------|
-| `own_words.py`          | Collects your own vocabulary and probable typos from your chat history   |
-| `calibrate.py`          | Measures how often each kind of mistake occurs in real typos             |
-| `gen.py`                | Generates ranked typo lists for Polish and English from word frequencies |
-| `compile_dictionary.py` | Packs rule files into the dictionary header                              |
-| `polish.json`           | Alphabet mapping for the extra Polish letters                            |
+| Script                     | Purpose                                                                  |
+|----------------------------|--------------------------------------------------------------------------|
+| `own_words.py`             | Collects your own vocabulary and probable typos from your chat history   |
+| `calibrate.py`             | Measures how often each kind of mistake occurs in real typos             |
+| `gen.py`                   | Generates ranked typo lists for Polish and English from word frequencies |
+| `compile_dictionary.py`    | Packs rule files into the dictionary headers                             |
+| `correction_statistics.py` | Reads from the keyboard how often the rules are used, and puts it back   |
+| `polish.json`              | Alphabet mapping for the extra Polish letters                            |
 
 ## Working folder
 

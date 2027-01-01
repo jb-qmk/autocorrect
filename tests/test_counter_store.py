@@ -30,7 +30,7 @@ TORN_PAGES = [(UNCHANGED, 0), (COMPLETE, 0), (BITS_CLEARED, 0), (BITS_SET, 0), (
 class Store:
     def __init__(self, path):
         self.lib = c.CDLL(str(path))
-        self.lib.counter_store_init.argtypes = [c.c_uint16]
+        self.lib.counter_store_init.argtypes = [c.c_uint32]
         self.lib.counter_store_increment.argtypes = [c.c_uint8]
         self.lib.counter_store_decrement.argtypes = [c.c_uint8]
         self.lib.counter_store_read.argtypes = [c.c_uint8]
@@ -83,6 +83,9 @@ class Store:
     def lose_power(self, writes_before, torn, parameter, garbage):
         self.lib.mock_lose_power(writes_before, torn, parameter, garbage)
 
+    def replace_all(self, values):
+        self.lib.counter_store_replace_all((c.c_uint16 * self.counter_count)(*values))
+
     def power_is_off(self):
         return self.lib.mock_power_is_off()
 
@@ -107,7 +110,7 @@ def build(folder, geometry):
                     f'-DCOUNTER_STORE_COUNTER_COUNT={counter_count}',
                     f'-DCOUNTER_STORE_JOURNAL_PAGE_COUNT={journal_page_count}',
                     f'-DCOUNTER_STORE_FLUSH_THRESHOLD={flush_threshold}',
-                    '-I', str(ROOT), str(ROOT / 'counter_store.c'), str(ROOT / 'tests/mock/counter_storage.c'),
+                    '-I', str(ROOT), str(ROOT / 'counter_store.c'), str(ROOT / 'tests/mocks/counter_storage.c'),
                     '-o', str(library)], check=True)
     return Store(library)
 
@@ -386,6 +389,29 @@ def measure_writes(store, rng, hot_share):
     return writes_per_change, min(page_writes), max(page_writes), change_count
 
 
+def exercise_replace_all(store, storages, rng):
+    for storage in storages.values():
+        store.set_storage(storage)
+        store.start()
+        store.change(0, 1)
+        model = [rng.choice((0, 1, COUNTER_MAX, rng.randrange(COUNTER_MAX))) for _ in range(store.counter_count)]
+        store.replace_all(model)
+        assert store.values() == model
+        store.start()
+        assert store.values() == model, 'Replaced counters were not stored'
+        for _ in range(500):
+            counter = rng.randrange(store.counter_count)
+            store.change(counter, 1)
+            model[counter] = changed(model[counter], 1)
+            store.task()
+        store.flush()
+        store.start()
+        assert store.values() == model, 'Changes made after the replacement were lost'
+        store.start(OWNER + (1 << 16))
+        assert not any(store.values()), 'An owner that differs only in the upper half was taken for the same one'
+    return len(storages)
+
+
 def main():
     rng = random.Random(20261231)
     with tempfile.TemporaryDirectory() as folder:
@@ -398,6 +424,7 @@ def main():
             print(f'  {exercise_limits(store)} limit checks passed')
             print(f'  {exercise_owner(store, storages, rng)} owner checks passed')
             print(f'  {exercise_broken_page(store, storages, rng)} broken pages noticed')
+            print(f'  {exercise_replace_all(store, storages, rng)} replacements of all counters passed')
             for storage_name, storage in storages.items():
                 enough_task_calls = [store.page_count + 2]
                 losses, most_lost = exercise_power_loss(store, rng, storage, enough_task_calls, store.flush_threshold)
