@@ -34,25 +34,21 @@ bool ac_is_transparent_keycode(uint16_t keycode) {
 }
 ```
 
-`ACX_TOG` is on Fn + Space.
-
 `keyboard_post_init_help_user()` adds the dictionary to the status report of the `help` module:
 
 ```c
-help_register_ulong("Autocorrect rules", "%lu", ac_get_rule_count);
-help_register_ulong("Autocorrect seed rules", "%lu", ac_get_seed_rule_count);
-help_register_ulong("Autocorrect dictionary size", "%lu B", ac_get_dictionary_size);
-help_register_string("Autocorrect dictionary description", ac_get_dictionary_description);
+help_register_bool("Autocorrect enabled", ac_is_enabled);
 help_register_ulong("Autocorrect dictionary ID", "0x%08lX", ac_get_dictionary_id);
 help_register_bool("Autocorrect statistics persistent", ac_statistics_are_persistent);
+help_register_string("Autocorrect dictionary", ac_get_dictionary_description);
+help_register_ulong("Autocorrect dictionary size", "%lu B", ac_get_dictionary_size);
+help_register_ulong("Autocorrect rules", "%lu", ac_get_rule_count);
+help_register_ulong("Autocorrect seed rules", "%lu", ac_get_seed_rule_count);
 ```
-
-`ACX_STATS_FLUSH` is on RightAlt + F12.
 
 ## Statistics
 
-`AC_STATS_EEPROM_ENABLE` is defined in `keyboards/jbanaszczyk/k1_version_6/config.h` only. The EEPROM of the K1 Pro is
-emulated in Flash, so its counters stay in RAM.
+`AC_STATS_EEPROM_ENABLE` is defined in `keyboards/jbanaszczyk/config.h`, for both keyboards.
 
 `users/jbanaszczyk/raw_hid_dispatcher.c` shares Raw HID between the modules:
 
@@ -85,7 +81,8 @@ Autocorrect tracks them like any other letters, so it needs no function of its o
 ## `users/jbanaszczyk/transient_state.c`
 
 `transient_state_reset()` runs after 5 minutes without a key press and on wake-up. It calls `ac_reset()`: the word
-typed before the break is forgotten, and the next letter starts a new one.
+typed before the break is forgotten, and the next letter starts a new one. It also calls
+`ac_statistics_flush()`, so corrections that wait in RAM are saved before the keyboard may be unplugged.
 
 ## Hardware verification
 

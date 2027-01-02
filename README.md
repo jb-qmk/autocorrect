@@ -335,9 +335,10 @@ Do not read the totals as weights for `gen.toml`. A mistake is counted only if t
 rules always collects more corrections than a kind with few.
 
 Counters survive a power loss only if the firmware is built with `#define AC_STATS_EEPROM_ENABLE`. They take the last
-part of the EEPROM, outside the settings of QMK. Do not use it with an EEPROM emulated in the Flash of the MCU: QMK
-rewrites all of it from time to time, and a power loss at that moment loses everything stored there.
-`ACX_STATS_FLUSH` writes the counters at once, normally it happens after every few corrections.
+part of the EEPROM, outside the settings of QMK. An EEPROM emulated in the Flash of the MCU works too, with a small
+risk: QMK rewrites all of it from time to time, and a power loss at that very moment loses everything stored there.
+`ACX_STATS_FLUSH` writes the counters at once, normally it happens after every few corrections. To save the last few as
+well, call `ac_statistics_flush()` when the keyboard has been idle for some time.
 
 A new dictionary has a new identifier and starts from zero. To understand old statistics later, keep the files the
 dictionary was made from: `compile_dictionary.py --archive-dir FOLDER` copies them to a subfolder named after the
