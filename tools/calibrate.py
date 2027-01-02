@@ -5,8 +5,8 @@ Run it from the working folder:
 
     python3 /path/to/tools/calibrate.py
 
-It prints one table per language and one for both languages together. The last column of the last table is
-copied by hand into [weight] in gen.toml: gen.py uses the same weights for both languages.
+It prints one table per language and one for all languages together. The last column of the last table is
+copied by hand into [weight] in gen.toml: gen.py uses the same weights for every language.
 
 How a weight is counted, for one kind of mistake:
     made      how many of the seed typos are mistakes of this kind
@@ -42,10 +42,12 @@ def print_weights(title, seeds):
 
 def main():
     seeds = {lang: [(typo, word, lang) for path in gen.find_seed_files(lang) for typo, word in gen.read_seeds(path)]
-             for lang in ('en', 'pl')}
+             for lang in sorted(gen.LANGUAGES)}
     for lang in seeds:
         print_weights(f'seed {lang}', seeds[lang])
-    print_weights('seed en + pl (the weights are shared by both languages)', seeds['en'] + seeds['pl'])
+    if len(seeds) > 1:
+        all_seeds = [seed for lang in seeds for seed in seeds[lang]]
+        print_weights(f'seed {" + ".join(seeds)} (the weights are shared by all languages)', all_seeds)
 
 
 if __name__ == '__main__':

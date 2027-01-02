@@ -31,8 +31,8 @@ O wyborze decydują dwa czynniki: używane słownictwo i indywidualne wzorce pom
 
 ### Dlaczego osobny moduł?
 
-Narzędzia do generowania reguł są dostosowane do pisania po polsku i angielsku.
-Sam kompilator gotowych reguł umożliwia obsługę także [innych języków](#inne-języki).
+Narzędzia do generowania reguł są w przykładach ustawione na pisanie po polsku i angielsku.
+Obsługują także [inne języki](#inne-języki), których litery wpisuje się klawiszami A-Z, samymi albo z AltGr.
 [Autocorrect wbudowany w QMK](https://docs.qmk.fm/features/autocorrect) ma dwa istotne
 dla tego zastosowania ograniczenia:
 
@@ -578,15 +578,19 @@ Dla pominiętych pozycji obowiązują wartości z [gen.py](gen.py). Poniższe wa
 
 | Ustawienie | Wpływ na wynik |
 |---|---|
+| `languages` | Języki, dla których powstają rankingi, w przykładzie polski i angielski. Zobacz [Inne języki](#inne-języki). |
+| `layout`, `key_rows` | Litery wpisywane z AltGr oraz rzędy klawiszy z literami, czyli sąsiedztwo klawiszy. |
+| `[alphabet]` | Litery poszczególnych języków. Forma z inną literą nie dostaje propozycji. |
+| `[speller]` | Słowniki ortograficzne używane przy listach do przeglądu, w przykładzie Morfeusz i Hunspell `en_US`. |
 | `[word_count]` | Liczba form przy tworzeniu i rozszerzaniu list słów dla poszczególnych języków. |
 | `[typo_count]` | Liczba reguł zapisywanych z każdego rankingu. |
-| `[weight]` | Wagi wariantów pomyłek wspólne dla obu języków. |
+| `[weight]` | Wagi wariantów pomyłek wspólne dla wszystkich języków. |
 | `min_word_length`, `max_word_length` | Zakres długości form, dla których powstają propozycje, w przykładzie 2-16. |
 | `letter_mistake_min_length` | Poniżej 4 liter generator rozważa tylko pomyłki z AltGr. |
 | `missing_letter_min_length` | Pominięcie litery jest rozważane od 5 liter. |
 | `protected_first_letters` | Chroni początkowe litery przed zwykłymi pomyłkami. W przykładzie chroniona jest pierwsza litera. Pomyłki z AltGr nadal są możliwe. |
 | `real_word_ratio`, `real_word_ratio_ralt` | Ochrona wpisanej formy, gdy jej częstość przekracza odpowiednio 2% lub 15% częstości proponowanej poprawki. Drugi próg dotyczy pomyłek z AltGr. |
-| `real_word_other_language` | Ochrona formy częstszej w drugim języku, jeśli występuje w nim co najmniej 300 razy na miliard słów. |
+| `real_word_other_language` | Ochrona formy częstszej w innym języku, jeśli występuje w nim co najmniej 300 razy na miliard słów. |
 | `review_min_frequency` | Próg umieszczenia słowa na liście do przeglądu, w przykładzie 300 na miliard. |
 | `ambiguity_margin` | Przy dwóch kandydatach w jednym języku pierwszy musi mieć co najmniej 10 razy tyle punktów co drugi. |
 | `own_word_min_frequency`, `own_word_bonus` | Od częstości 100 na miliard każde własne wystąpienie zwiększa częstość o 10 000 w języku, w którym dana forma jest częstsza. |
@@ -616,18 +620,52 @@ Jeśli inny język korzysta z liter podstawowych A-Z oraz znaków uzyskiwanych
 przez AltGr+A-Z, można przygotować własne mapowanie i podać je w `--layout`. Litery uzyskiwane przez sekwencje z martwymi klawiszami wymagają innego
 modelu wprowadzania.
 
-Gotowe reguły można kompilować bez zmian generatora. Automatyczne przewidywanie literówek
-jest dostosowane do polskiego i angielskiego. Przy przenoszeniu go na inny język warto przejrzeć
-w [gen.py](gen.py) następujące elementy.
+Generator wylicza ranking dla każdego języka wymienionego w `gen.toml` i korzysta z tego samego mapowania
+co kompilator. Szwedzki z `å`, `ä`, `ö` wpisywanymi jako AltGr+W, A, O oraz angielski:
 
-- `LANGUAGES`, `OTHER_LANGUAGE` i `ALPHABET` określają parę języków, ich alfabety i wzajemne sprawdzanie słów.
-- `RALT_LETTER_TO_KEY` i `KEY_ROWS` opisują litery z AltGr oraz sąsiedztwo klawiszy.
-- `MISTAKES` określa modelowane pomyłki.
-- `POLISH_ENDINGS` i `stems_en.txt` służą do rozpoznawania polskiej odmiany angielskich słów.
-- `load_polish_speller()` i `load_english_speller()` dostarczają słowniki do przeglądu propozycji.
+```toml
+languages = ["sv", "en"]
+layout = "swedish.json"    # {"å": "w", "ä": "a", "ö": "o"}
 
-Przy zmianie pary języków warto też sprawdzić założenia językowe w `own_words.py` i `calibrate.py`.
-Samo dodanie mapowania JSON zmienia sposób kodowania liter w kompilatorze.
+[alphabet]
+sv = "abcdefghijklmnopqrstuvwxyzåäö"
+en = "abcdefghijklmnopqrstuvwxyz"
+
+[speller]
+sv = "hunspell:sv_SE"
+en = "hunspell:en_US"
+```
+
+- `languages`: kody języków pakietu `wordfreq`. Dla języka, którego `wordfreq` nie ma, częstości trzeba zapisać
+  samemu w `dict/<lang>_wordfreq.txt`: linie `słowo liczba`.
+- `layout`: plik JSON z literami pisanymi z AltGr i ich klawiszami. Ten sam plik dostaje
+  `compile_dictionary.py` jako `--layout`. Gdy takich liter nie ma: `{}`.
+- `[alphabet]`: litery każdego języka. Język bez wpisu dostaje wszystkie litery klawiatury.
+- `[speller]`: słownik ortograficzny, który skraca `out/real_<lang>_new.txt`: `"morfeusz"` (polski) albo
+  `"hunspell:NAME"` (pliki `NAME.aff` i `NAME.dic`; `spylls` ma wbudowane `en_US`, `ru` i `sv_SE`). Bez wpisu
+  wypisywana jest tam każda wyliczona literówka używana co najmniej `review_min_frequency` razy na miliard słów.
+- `[word_count]`, `[typo_count]`: po jednym wpisie na język. Bez wpisu: 20000 słów i 8000 literówek.
+- `key_rows`: rzędy klawiszy z literami, gdy keymapa nie jest QWERTY.
+
+Każdy plik z `pl` albo `en` w nazwie ma odpowiednik: `words_sv.txt`, `real_sv.txt`, `seed_sv.tsv`,
+`out/typos_sv.tsv`. W `run.sh` trzeba zmienić nazwy w liniach `--seed` i `--ranked`. `stems_en.txt` działa tylko dla
+polskiego razem z angielskim. Wagi w `[weight]` są policzone z polskich i angielskich literówek: gdy w
+`seed_<lang>.tsv` będą literówki nowego języka, trzeba je policzyć od nowa (`calibrate.py`).
+
+Nie są obsługiwane:
+
+- litery na własnych klawiszach, jak `ä`, `ö`, `ü`, `ß` w układzie niemieckim i litery narodowe większości układów
+  ISO,
+- układ ustawiony w systemie operacyjnym, który przenosi litery `a`-`z` na inne klawisze (QWERTZ, AZERTY),
+- litery pisane martwymi klawiszami.
+
+Niemiecki pisany na układzie, który ma te litery pod AltGr (np. EurKey), pasuje.
+
+Firmware zna 52 symbole słownika: klawisze A-Z i te same klawisze z AltGr. Pozostałe układy nie są
+zaimplementowane ani sprawdzone: moduł powstał na klawiaturach z układem US. Przeróbka powinna być możliwa (symbol
+ma 6 bitów, 11 wartości jest wolnych): o przeróbkę kodu można poprosić swojego agenta AI. Do zmiany są: zamiana
+klawisza na symbol i z powrotem w `autocorrect.c`, klasa `Alphabet` w `compile_dictionary.py` i sekcja "Keyboard"
+w `gen.py`.
 
 ## Co zrobić, gdy...
 

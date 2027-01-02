@@ -46,7 +46,8 @@ OUTPUT_FOLDER = 'out'
 # "Frequency" means the same as in gen.py: how many times a word occurs in a billion words of text.
 
 # A typed word with at least this frequency in a language is a known word, not a typo.
-KNOWN_WORD_MIN_FREQUENCY = {'pl': 10, 'en': 30}
+KNOWN_WORD_MIN_FREQUENCY = {'pl': 10}
+KNOWN_WORD_MIN_FREQUENCY_OF_OTHER_LANGUAGES = 30
 
 # A shorter unknown word is not checked for being a typo.
 TYPO_MIN_LENGTH = 3
@@ -75,7 +76,7 @@ NOT_TYPED = [
 WORD = re.compile(r'(?<![\w-])[^\W\d_]+(?![\w-])')
 
 # The letters tried when a letter is added to an unknown word or replaced in it.
-LETTERS = 'aąbcćdeęfghijklłmnńoóprsśtuwyzźżqvx'
+LETTERS = sorted(gen.KEYBOARD_LETTERS)
 
 STEMS_HEADER = """\
 # English words used with Polish endings (task -> tasków, taskiem). gen.py never makes a typo out of such a form,
@@ -174,9 +175,11 @@ def write_counts(path, counts):
 # ---- stems_en.txt ------------------------------------------------------------------------------
 
 def is_known_word(word):
-    return (gen.FREQUENCY['pl'].get(word, 0) >= KNOWN_WORD_MIN_FREQUENCY['pl']
-            or gen.FREQUENCY['en'].get(word, 0) >= KNOWN_WORD_MIN_FREQUENCY['en']
-            or word in gen.INFLECTED_FORMS)
+    for lang in gen.LANGUAGES:
+        min_frequency = KNOWN_WORD_MIN_FREQUENCY.get(lang, KNOWN_WORD_MIN_FREQUENCY_OF_OTHER_LANGUAGES)
+        if gen.FREQUENCY[lang].get(word, 0) >= min_frequency:
+            return True
+    return word in gen.INFLECTED_FORMS
 
 
 def find_stems_of_polish_forms():
@@ -201,8 +204,10 @@ def find_stems_of_polish_forms():
 def append_new_stems(counts):
     """Appends to stems_en.txt the English words whose Polish forms are among the unknown typed words.
 
-    -> {stem: the Polish form that was typed}
+    -> {stem: the Polish form that was typed}. Nothing is done unless Polish and English are both among the languages.
     """
+    if not {'pl', 'en'} <= set(gen.LANGUAGES):
+        return {}
     stem_of_form = find_stems_of_polish_forms()
     new_stems = {}
     for word, _ in counts.most_common():

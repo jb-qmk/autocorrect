@@ -2,16 +2,16 @@
 
 Scripts that prepare the dictionary compiled into the firmware. Python 3. `gen.py` needs the packages in
 `requirements.txt`: `wordfreq` (first run only) and two offline spelling dictionaries, `morfeusz2` (Polish) and
-`spylls` (English). `ahk2espanso.py` needs `pyyaml`, `correction_statistics.py` needs `hidapi`. The rest uses the standard library.
+`spylls` (Hunspell), needed only when `[speller]` in `gen.toml` names them. `ahk2espanso.py` needs `pyyaml`, `correction_statistics.py` needs `hidapi`. The rest uses the standard library.
 
 `compile_dictionary.py` needs only rule files you provide (see the [module README](../README.md)). The other scripts
-are an optional pipeline that produces such files. The generator is tuned for Polish and English; the compiler is not.
+are an optional pipeline that produces such files. The examples are Polish and English; for another language see [Other languages](#other-languages).
 
 | Script                     | Purpose                                                                  |
 |----------------------------|--------------------------------------------------------------------------|
 | `own_words.py`             | Collects your own vocabulary and probable typos from your chat history   |
 | `calibrate.py`             | Measures how often each kind of mistake occurs in real typos             |
-| `gen.py`                   | Generates ranked typo lists for Polish and English from word frequencies |
+| `gen.py`                   | Generates ranked typo lists from word frequencies, one per language      |
 | `compile_dictionary.py`    | Packs rule files into the dictionary headers                             |
 | `correction_statistics.py` | Reads from the keyboard how often the rules are used, and puts it back   |
 | `polish.json`              | Alphabet mapping for the extra Polish letters                            |
@@ -102,13 +102,13 @@ naprawę	4365	# -> naprawdę (miss)
 #cos	11220	# -> coś (strip)
 ```
 
-- A listed word is never a typo: `gen.py` makes no rule out of it, for any word of either language.
+- A listed word is never a typo: `gen.py` makes no rule out of it, for any word of any language.
 - With `#` in front, the word stays a typo and is not listed again.
 - The number (uses per billion words) and the comment are optional.
 
 `gen.py` only reads these files (it creates them empty). After each run `out/real_pl_new.txt` and
 `out/real_en_new.txt` list, most frequent first, the typos of `out/typos_*.tsv` that an offline spelling dictionary
-knows (Morfeusz for Polish, Hunspell `en_US` for English), that are used at least `review_min_frequency` times per
+knows (Morfeusz for Polish, Hunspell `en_US` for English: `[speller]` in `gen.toml`), that are used at least `review_min_frequency` times per
 billion words and that neither file lists yet. Until you move a line, the word stays a typo. Both dictionaries check the
 typos of
 both languages: `cos`, a typo of the Polish `coś`, is written to `out/real_en_new.txt`. A word of both languages is
@@ -119,6 +119,7 @@ is described in the "Settings" section at the top of `gen.py`. A misspelled name
 
 | Setting                                                                             | Meaning                                                        |
 |-------------------------------------------------------------------------------------|----------------------------------------------------------------|
+| `languages`, `layout`, `key_rows`, `[alphabet]`, `[speller]`                        | see [Other languages](#other-languages)                        |
 | `[word_count]`                                                                      | how many of the most frequent words get typos                  |
 | `[typo_count]`                                                                      | size of the output                                             |
 | `[weight]`                                                                          | how probable each kind of mistake is                           |
@@ -195,3 +196,53 @@ mozę	może	shift
 
 The third column is the kind of mistake: `swap`, `miss`, `extend`, `drop`, `strip`, `shift`, `double`, `insert`,
 `subst`, `vowel` (see `MISTAKES` in `gen.py`). Two mistakes in one word: `swap,double`. Unknown: `manual`.
+
+## Other languages
+
+`gen.py` makes a list of typos for every language listed in `gen.toml`. A language fits when each of its letters is
+typed with one of the keys `a`-`z`, alone or together with RightAlt. Swedish with `å`, `ä`, `ö` typed as
+RightAlt+`w`, `a`, `o`, and English:
+
+```toml
+languages = ["sv", "en"]
+layout = "swedish.json"    # {"å": "w", "ä": "a", "ö": "o"}
+
+[alphabet]
+sv = "abcdefghijklmnopqrstuvwxyzåäö"
+en = "abcdefghijklmnopqrstuvwxyz"
+
+[speller]
+sv = "hunspell:sv_SE"
+en = "hunspell:en_US"
+```
+
+- `languages`: the language codes of the `wordfreq` package. For a language that `wordfreq` does not have, write the
+  frequencies to `dict/<lang>_wordfreq.txt`: lines of `word number`.
+- `layout`: a JSON file with the letters typed with RightAlt and their keys. `compile_dictionary.py` gets the same
+  file as `--layout`. When there are no such letters: `{}`.
+- `[alphabet]`: the letters of each language. A language without an entry gets every letter of the keyboard.
+- `[speller]`: the spelling dictionary that shortens `out/real_<lang>_new.txt`: `"morfeusz"` (Polish) or
+  `"hunspell:NAME"` (the files `NAME.aff` and `NAME.dic`; `spylls` has `en_US`, `ru` and `sv_SE` built in). Without
+  an entry every generated typo used at least `review_min_frequency` times per billion words is listed there.
+- `[word_count]`, `[typo_count]`: one entry per language. Without an entry: 20000 words and 8000 typos.
+- `key_rows`: the rows of the letter keys, when the keymap is not QWERTY.
+
+Every file with `pl` or `en` in its name has a counterpart: `words_sv.txt`, `real_sv.txt`, `seed_sv.tsv`,
+`out/typos_sv.tsv`. In `run.sh` the names in the `--seed` and `--ranked` lines have to change. `stems_en.txt` works
+only for Polish together with English. The weights in `[weight]` are counted from Polish and English typos: count
+them again with `calibrate.py` once `seed_<lang>.tsv` holds typos of the new language.
+
+Not supported:
+
+- letters with keys of their own, as `ä`, `ö`, `ü`, `ß` of the German layout and the national letters of most ISO
+  layouts,
+- a layout set in the operating system that moves the letters `a`-`z` to other keys (QWERTZ, AZERTY),
+- letters typed with dead keys.
+
+German typed on a layout that has these letters on RightAlt (EurKey, for example) fits.
+
+The firmware knows 52 dictionary symbols: the keys A-Z and the same keys with RightAlt. The other layouts are
+neither implemented nor tested: the module was made on keyboards with the US layout. The change should be possible
+(a symbol has 6 bits, 11 values are free): ask your AI agent to rework the code. The places to change: the
+conversion between keys and symbols in `autocorrect.c`, the class `Alphabet` in `compile_dictionary.py` and the
+section "Keyboard" of `gen.py`.

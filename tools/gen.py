@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Makes lists of probable typos for Polish (Programmer's layout, letters typed with RightAlt) and English.
+"""Makes lists of probable typos, one list per language.
+
+The languages are set in gen.toml. A language fits when its letters are typed with the letter keys, alone or
+together with RightAlt. Without gen.toml: Polish (Programmer's layout) and English.
 
 Run it from the working folder: every file below is read from and written to the current directory.
 
@@ -31,13 +34,11 @@ Word lists (words_<lang>.txt, real_<lang>.txt, stems_en.txt) share one format, s
 
 import collections
 import glob
+import json
 import os
 import re
 import tomllib
 from typing import NamedTuple
-
-LANGUAGES = ('pl', 'en')
-OTHER_LANGUAGE = {'pl': 'en', 'en': 'pl'}
 
 STEMS_FILE = 'stems_en.txt'
 OUTPUT_FOLDER = 'out'
@@ -68,11 +69,57 @@ def read_setting(name, default):
     return {**default, **value}
 
 
+# The languages, as the codes of the wordfreq package ("de", "es", "sv"...). One list of typos is made per language.
+# wordfreq is not needed for a language that has its own dict/<lang>_wordfreq.txt: lines of "word number".
+LANGUAGES = tuple(read_setting('languages', ['pl', 'en']))
+ARE_LANGUAGE_CODES = all(isinstance(lang, str) and re.fullmatch('[a-z]+', lang) for lang in LANGUAGES)
+if not LANGUAGES or len(set(LANGUAGES)) != len(LANGUAGES) or not ARE_LANGUAGE_CODES:
+    raise SystemExit(f'{SETTINGS_FILE}: languages must be a list of different codes made of the letters a-z, '
+                     f'not {list(LANGUAGES)}')
+
+
+def read_language_setting(name, default):
+    """A setting with one value per language, a table in gen.toml -> {lang: value}
+
+    A language that the table does not have gets the default.
+    """
+    KNOWN_SETTINGS.add(name)
+    values = SETTINGS.get(name, {})
+    unknown_languages = set(values) - set(LANGUAGES)
+    if unknown_languages:
+        raise SystemExit(f'{SETTINGS_FILE}: [{name}] has language(s) that "languages" does not list: '
+                         f'{", ".join(sorted(unknown_languages))}')
+    return {lang: values.get(lang, default) for lang in LANGUAGES}
+
+
 # For how many of the most frequent words of a language typos are generated.
-WORD_COUNT = read_setting('word_count', {'pl': 60000, 'en': 20000})
+WORD_COUNT = read_language_setting('word_count', 20000)
 
 # How many typos out/typos_<lang>.tsv holds.
-TYPO_COUNT = read_setting('typo_count', {'pl': 32000, 'en': 8000})
+TYPO_COUNT = read_language_setting('typo_count', 8000)
+
+# The letters typed with RightAlt and the keys that type them, as a JSON file: {"ą": "a", "ź": "x"}. It is the file
+# that compile_dictionary.py gets as --layout. A file name is looked for in the working folder, then next to gen.py.
+LAYOUT_FILE = read_setting('layout', 'polish.json')
+
+# The rows of the letter keys, as the keymap of the keyboard places them. They tell which keys are neighbours: the
+# mistakes "insert" (a neighbouring key pressed together with the right one) and "subst" (a neighbouring key pressed
+# instead of the right one) are made from them. Each row is shifted half a key to the right of the row above.
+# Each of the keys a-z is here once.
+KEY_ROWS = read_setting('key_rows', ['qwertyuiop', 'asdfghjkl', 'zxcvbnm'])
+if sorted(''.join(KEY_ROWS)) != sorted('abcdefghijklmnopqrstuvwxyz'):
+    raise SystemExit(f'{SETTINGS_FILE}: key_rows must hold each of the letters a-z once, not {KEY_ROWS}')
+
+# The letters of each language, as one text: "aąbcć...". A word with another letter gets no typos, and a letter
+# that is not listed is never the wrong key of a typo. A language without an entry gets every letter of the keyboard.
+ALPHABET_SETTING = read_language_setting('alphabet', None)
+
+# The spelling dictionary of each language. It only shortens out/real_<lang>_new.txt: without one, every frequent
+# enough typo of the output is listed there, with one only those the dictionary knows. Both kinds work offline.
+#   "morfeusz"        Polish, the morfeusz2 package
+#   "hunspell:NAME"   the files NAME.aff and NAME.dic, read by the spylls package. NAME may be a path.
+#                     spylls has en_US, ru and sv_SE built in.
+SPELLER = read_language_setting('speller', None)
 
 # How probable one typo of each kind is, compared with swapping two neighbouring letters (swap = 1).
 # The numbers come from calibrate.py, which counts them from the seed*.tsv files.
@@ -101,7 +148,7 @@ REAL_WORD_RATIO = read_setting('real_word_ratio', 0.02)
 # are allowed a higher ratio: "moze" is used 4% as often as "może" and is still a typo.
 REAL_WORD_RATIO_RALT = read_setting('real_word_ratio_ralt', 0.15)
 
-# A typo is a word of the other language, and is not corrected, when the other language uses it at least this often
+# A typo is a word of another language, and is not corrected, when that language uses it at least this often
 # and more often than its own language does. "jets", a typo of the Polish "jest", is an English word.
 REAL_WORD_OTHER_LANGUAGE = read_setting('real_word_other_language', 300)
 
@@ -127,15 +174,50 @@ if UNKNOWN_SETTINGS:
 
 # ---- Keyboard ----------------------------------------------------------------------------------
 
-# Polish Programmer's layout: the Polish letter and the key that types it together with RightAlt.
-RALT_LETTER_TO_KEY = {'ą': 'a', 'ć': 'c', 'ę': 'e', 'ł': 'l', 'ń': 'n', 'ó': 'o', 'ś': 's', 'ż': 'z', 'ź': 'x'}
+LETTER_KEYS = set(''.join(KEY_ROWS))
+
+
+def find_layout_file():
+    for folder in ('.', os.path.dirname(os.path.abspath(__file__))):
+        path = os.path.join(folder, LAYOUT_FILE)
+        if os.path.exists(path):
+            return path
+    raise SystemExit(f'{SETTINGS_FILE}: the layout file {LAYOUT_FILE!r} is neither in the working folder '
+                     f'nor next to gen.py')
+
+
+def read_layout(path):
+    """The layout file -> {letter typed with RightAlt: the key that types it}"""
+    layout = json.load(open(path, encoding='utf-8'))
+    for letter, key in layout.items():
+        is_lower_case_letter = len(letter) == 1 and letter.isalpha() and letter == letter.lower()
+        if not is_lower_case_letter or letter in LETTER_KEYS or key not in LETTER_KEYS:
+            raise SystemExit(f'{path}: {letter!r}: {key!r} must be a lower case letter that has no key of its own, '
+                             f'and the letter key that types it with RightAlt')
+    if len(set(layout.values())) != len(layout):
+        raise SystemExit(f'{path}: two letters are typed with the same key')
+    return layout
+
+
+RALT_LETTER_TO_KEY = read_layout(find_layout_file())
 KEY_TO_RALT_LETTER = {key: letter for letter, key in RALT_LETTER_TO_KEY.items()}
+KEYBOARD_LETTERS = LETTER_KEYS | set(RALT_LETTER_TO_KEY)
 
-# The letters a word of the language may have. A word with another letter gets no typos.
-ALPHABET = {'pl': set('abcdefghijklmnoprstuwyz') | set(RALT_LETTER_TO_KEY),
-            'en': set('abcdefghijklmnopqrstuvwxyz')}
 
-KEY_ROWS = ('qwertyuiop', 'asdfghjkl', 'zxcvbnm')
+def read_alphabets():
+    """-> {lang: the letters a word of the language may have}"""
+    alphabets = {}
+    for lang in LANGUAGES:
+        letters = set(ALPHABET_SETTING[lang] or KEYBOARD_LETTERS)
+        letters_without_key = letters - KEYBOARD_LETTERS
+        if letters_without_key:
+            raise SystemExit(f'{SETTINGS_FILE}: [alphabet] {lang}: the keyboard does not type '
+                             f'{"".join(sorted(letters_without_key))}; the layout file is {LAYOUT_FILE}')
+        alphabets[lang] = letters
+    return alphabets
+
+
+ALPHABET = read_alphabets()
 
 
 def find_neighbour_keys():
@@ -237,9 +319,14 @@ def export_wordfreq(lang):
     """Makes dict/<lang>_wordfreq.txt from the wordfreq package when the file is missing -> its path."""
     path = f'{FREQUENCY_FOLDER}/{lang}_wordfreq.txt'
     if not os.path.exists(path):
-        from wordfreq import get_frequency_dict
+        from wordfreq import available_languages, get_frequency_dict
+        # Asked for a language it does not have, wordfreq answers with the list of a similar one.
+        if lang not in available_languages():
+            raise SystemExit(f'The wordfreq package has no word list for the language {lang!r}, only for: '
+                             f'{" ".join(sorted(available_languages()))}.\n'
+                             f'Write your own list to {path}: lines of "word number"')
         os.makedirs(FREQUENCY_FOLDER, exist_ok=True)
-        most_frequent_first = sorted(get_frequency_dict(lang, 'large').items(), key=lambda item: -item[1])
+        most_frequent_first = sorted(get_frequency_dict(lang).items(), key=lambda item: -item[1])
         with open(path, 'w', encoding='utf-8') as out:
             for word, share_of_text in most_frequent_first:
                 per_billion = round(share_of_text * 1e9)
@@ -272,7 +359,8 @@ add_own_words(FREQUENCY)
 
 # ---- Words that are never typos ----------------------------------------------------------------
 
-# stems_en.txt: English words used with Polish endings ("tasków", "commitem", "jirą").
+# stems_en.txt: English words used with Polish endings ("tasków", "commitem", "jirą"). Polish only: without the
+# file nothing happens here.
 # A switched off word is one that own_words.py proposed and that was rejected by hand.
 POLISH_ENDINGS = ('a', 'u', 'owi', 'em', 'iem', 'ie', 'y', 'i', 'e', 'ów', 'om', 'ami', 'ach',    # task: tasków
                   'ek', 'ka', 'ki', 'kę', 'ką',                                                    # label: labelek
@@ -303,7 +391,7 @@ def read_stems():
 INFLECTED_FORMS = {form for stem in read_stems()[0] for form in make_polish_forms(stem)}
 
 # real_<lang>.txt: words that look like typos of other words. gen.py only reads them.
-#   a listed word       is never a typo, of any word, in either language
+#   a listed word       is never a typo, of any word, in any language
 #   a switched off word stays a typo, and gen.py does not ask about it again in out/real_<lang>_new.txt
 REAL_FILE_HEADER = """\
 # Words that look like typos of other words, but are words: gen.py never makes a typo out of a word listed here.
@@ -314,9 +402,9 @@ REAL_FILE_HEADER = """\
 
 
 def read_real_words():
-    """real_pl.txt and real_en.txt together -> (words that are never typos, words that stay typos)
+    """real_<lang>.txt of every language together -> (words that are never typos, words that stay typos)
 
-    Together, because the two files only split the work of reviewing: a word is judged once for both languages.
+    Together, because the files only split the work of reviewing: a word is judged once for all languages.
     """
     real_words, real_typos = set(), set()
     for lang in LANGUAGES:
@@ -349,7 +437,8 @@ def is_real_word(typo, lang, word_frequency, kind):
     ratio = REAL_WORD_RATIO_RALT if kind in RALT_MISTAKES else REAL_WORD_RATIO
     if frequency > ratio * word_frequency:
         return True
-    frequency_in_other_language = FREQUENCY[OTHER_LANGUAGE[lang]].get(typo, 0)
+    frequency_in_other_language = max((FREQUENCY[other].get(typo, 0) for other in LANGUAGES if other != lang),
+                                      default=0)
     return frequency_in_other_language >= REAL_WORD_OTHER_LANGUAGE and frequency_in_other_language > frequency
 
 
@@ -362,14 +451,14 @@ def replace_key(keys, position, key):
 
 
 def strip_every_ralt(keys, alphabet):
-    """All Polish letters typed without RightAlt: "się" -> "sie"."""
+    """Every RightAlt letter typed without RightAlt: "się" -> "sie"."""
     ralt_positions = [position for position, key in enumerate(keys) if key.ralt]
     if ralt_positions:
         yield ralt_positions[0], [Key(key.letter, False) for key in keys]
 
 
 def drop_one_ralt(keys, alphabet):
-    """One Polish letter typed without RightAlt: "również" -> "równiez"."""
+    """One RightAlt letter typed without RightAlt: "również" -> "równiez"."""
     for position, key in enumerate(keys):
         if key.ralt:
             yield position, replace_key(keys, position, Key(key.letter, False))
@@ -599,9 +688,9 @@ def rank_typos(lang, words):
 
 
 def drop_typos_of_two_words(ranked):
-    """Drops a typo that Polish corrects to one word and English to another. {lang: [Rule]} -> {lang: [Rule]}
+    """Drops a typo that one language corrects to one word and another language to another word.
 
-    The same typo of the same word in both languages ("prbolem") stays in both lists.
+    {lang: [Rule]} -> {lang: [Rule]}. The same typo of the same word in two languages ("prbolem") stays in both lists.
     """
     words_of_typo = collections.defaultdict(set)
     for rules in ranked.values():
@@ -618,12 +707,14 @@ def write_typos(lang, rules):
 
 # ---- Typos of the output that are words: out/real_<lang>_new.txt --------------------------------
 
+HUNSPELL_PREFIX = 'hunspell:'
+
 # Morfeusz also knows archaic, dialect and rare forms. Such a form is more probably a typo than a word.
 MORFEUSZ_RARE_FORMS = ('daw.', 'przest.', 'gwar.', 'hist.', 'rzad.')
 
 
-def load_polish_speller():
-    """-> function(word) that tells whether Morfeusz knows the word"""
+def load_morfeusz():
+    """-> function(word) that tells whether Morfeusz knows the Polish word"""
     import morfeusz2
     morfeusz = morfeusz2.Morfeusz()
 
@@ -650,16 +741,34 @@ def load_polish_speller():
     return is_polish_word
 
 
-def load_english_speller():
-    """-> function(word) that tells whether Hunspell en_US, read offline by the spylls package, knows the word"""
+def load_hunspell(name):
+    """-> function(word) that tells whether the Hunspell dictionary name.aff + name.dic knows the word"""
     from spylls.hunspell import Dictionary
-    return Dictionary.from_files('en_US').lookup
+    try:
+        return Dictionary.from_files(name).lookup
+    except FileNotFoundError as error:
+        raise SystemExit(f'{SETTINGS_FILE}: [speller] "{HUNSPELL_PREFIX}{name}": {error}')
+
+
+def load_speller(lang):
+    """-> function(word) that tells whether the spelling dictionary of the language knows the word.
+
+    Without a dictionary, see the setting "speller", the function says yes to every word.
+    """
+    name = SPELLER[lang]
+    if name is None:
+        return lambda word: True
+    if name == 'morfeusz':
+        return load_morfeusz()
+    if name.startswith(HUNSPELL_PREFIX):
+        return load_hunspell(name.removeprefix(HUNSPELL_PREFIX))
+    raise SystemExit(f'{SETTINGS_FILE}: [speller] {lang}: expected "morfeusz" or "{HUNSPELL_PREFIX}NAME", not {name!r}')
 
 
 def find_language_of_word(word, spellers):
     """The language in which the word is a word frequent enough to be reviewed, or None.
 
-    A word of both languages is assigned to the one that uses it more.
+    A word of several languages is assigned to the one that uses it most.
     """
     languages = [(FREQUENCY[lang].get(word, 0), lang) for lang in LANGUAGES]
     languages = [(frequency, lang) for frequency, lang in languages
@@ -670,10 +779,10 @@ def find_language_of_word(word, spellers):
 def write_review_files(spellers, chosen):
     """Writes out/real_<lang>_new.txt -> {lang: number of words in it}
 
-    The typos of both languages are checked in both dictionaries: "cos", a typo of the Polish "coś", is an
+    The typos of every language are checked in every dictionary: "cos", a typo of the Polish "coś", is an
     English word and is written to out/real_en_new.txt. The lines are ready to be moved to real_<lang>.txt.
     """
-    to_review = {lang: {} for lang in LANGUAGES}    # lang -> {typo: Rule}; a typo may be in both lists of typos
+    to_review = {lang: {} for lang in LANGUAGES}    # lang -> {typo: Rule}; a typo may be in two lists of typos
     for rules in chosen.values():
         for rule in rules:
             if rule.typo in REAL_TYPOS:
@@ -732,7 +841,9 @@ def report_language(lang, words, ranked, chosen):
     list_sizes.append(len(ranked))
 
     seed_files = find_seed_files(lang)
-    name_width = max(map(len, seed_files), default=0) + 4
+    if not seed_files:
+        return lines
+    name_width = max(map(len, seed_files)) + 4
     lines.append('  seeds found among the first N typos of the list:')
     lines.append(' ' * (2 + name_width) + ''.join(f'{title:>7}' for title in column_titles) + f'{"seeds":>8}')
     for path in seed_files:
@@ -754,7 +865,7 @@ def report_language(lang, words, ranked, chosen):
 
 def main():
     # First, so that a missing package stops the script now and not after minutes of work.
-    spellers = {'pl': load_polish_speller(), 'en': load_english_speller()}
+    spellers = {lang: load_speller(lang) for lang in LANGUAGES}
     create_real_files()
 
     words = {lang: load_words(lang) for lang in LANGUAGES}

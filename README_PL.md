@@ -5,9 +5,9 @@
 Firmware klawiatury samo poprawia literówki. Potrzebuje do tego słownika, czyli listy reguł "literówka → poprawne
 słowo". W tym katalogu są skrypty, które przygotowują słownik, a ten plik opisuje, jak go przygotować.
 
-Skrypty są zrobione dla polskiego i angielskiego, pisanych na układzie "polish programmers" (polskie litery pod prawym AltGr).
-Tylko `compile_dictionary.py` nie zależy od języka: do gotowych list literówek wystarczy
-[README modułu](../README.md).
+Przykłady są dla polskiego i angielskiego, pisanych na układzie "polish programmers" (polskie litery pod prawym AltGr).
+Inny język: zobacz [Inne języki](#inne-języki). Do gotowych list literówek wystarczy `compile_dictionary.py`
+i [README modułu](../README.md).
 
 Skrypty działają offline: czytają tylko lokalne pliki. Dane, z których powstaje słownik, są osobiste (własne słowa,
 własne literówki), więc trzyma się je poza tym repozytorium, we własnym katalogu roboczym. Mały przykład takiego
@@ -217,7 +217,8 @@ Potem trzeba wyliczyć literówki od nowa (`gen.py`, kilka minut) i uruchomić `
 ### ...`gen.py` skończył liczyć
 
 Trzeba przejrzeć `out/real_pl_new.txt` i `out/real_en_new.txt`. Są w nich wyliczone literówki, które słownik
-ortograficzny (Morfeusz dla polskiego, Hunspell dla angielskiego) zna jako poprawne słowa, od najczęstszych:
+ortograficzny (Morfeusz dla polskiego, Hunspell dla angielskiego: `[speller]` w `gen.toml`) zna jako poprawne słowa,
+od najczęstszych:
 
 ```text
 naprawę	4365	# -> naprawdę (miss)
@@ -310,7 +311,8 @@ o tym komunikat. Po zmianie list w `samples/` trzeba go utworzyć ponownie: `sam
 ## Opis skryptów
 
 Pakiety z `requirements.txt` są potrzebne `gen.py` (`wordfreq` tylko do pierwszego eksportu częstości, `morfeusz2`
-i `spylls` to słowniki ortograficzne działające offline) i `ahk2espanso.py` (`pyyaml`).
+i `spylls` to słowniki ortograficzne działające offline, potrzebne tylko wtedy, gdy wymienia je `[speller]`
+w `gen.toml`) i `ahk2espanso.py` (`pyyaml`).
 
 ### `own_words.py`: własne słownictwo
 
@@ -392,6 +394,10 @@ z komentarzem i przykładem.
 
 | Ustawienie                                 | Znaczenie                                                            |
 |--------------------------------------------|----------------------------------------------------------------------|
+| `languages`                                | języki, zobacz [Inne języki](#inne-języki)                           |
+| `layout`, `key_rows`                       | litery pisane z prawym Altem, rzędy klawiszy z literami              |
+| `[alphabet]`                               | litery każdego języka                                                |
+| `[speller]`                                | słownik ortograficzny każdego języka                                 |
 | `[word_count]`                             | dla ilu najczęstszych słów wyliczane są literówki                    |
 | `[typo_count]`                             | ile literówek jest zapisywanych do `out/typos_*.tsv`                 |
 | `[weight]`                                 | jak prawdopodobny jest każdy rodzaj pomyłki                          |
@@ -400,7 +406,7 @@ z komentarzem i przykładem.
 | `missing_letter_min_length`                | w krótszym słowie litera nie jest pomijana                           |
 | `protected_first_letters`                  | ile liter na początku słowa nigdy nie jest zmienianych               |
 | `real_word_ratio`, `real_word_ratio_ralt`  | jak częsta musi być literówka, żeby była uznana za słowo             |
-| `real_word_other_language`                 | jak częsta musi być, żeby była uznana za słowo drugiego języka       |
+| `real_word_other_language`                 | jak częsta musi być, żeby była uznana za słowo innego języka         |
 | `review_min_frequency`                     | jak częste musi być słowo, żeby było wypisane w `out/real_*_new.txt` |
 | `ambiguity_margin`                         | kiedy literówka pasująca do dwóch słów jest mimo to poprawiana       |
 | `own_word_bonus`, `own_word_min_frequency` | ile zyskuje słowo z `own_*.txt`                                      |
@@ -463,11 +469,52 @@ inna linia zaczynająca się od `#` to komentarz. Linia, która nie jest ani jed
 ## Inne języki
 
 `compile_dictionary.py` działa z każdym alfabetem, zobacz
-[Define your language alphabet](../README.md#define-your-language-alphabet). Generator jest napisany dla polskiego
-i angielskiego. Dla innego języka trzeba zmienić te części `gen.py`:
+[Define your language alphabet](../README.md#define-your-language-alphabet).
 
-- `LANGUAGES`: kody języków, takie jak w `wordfreq`,
-- `RALT_LETTER_TO_KEY` i `KEY_ROWS`: które litery pisze się z prawym Altem i jak ułożone są klawisze,
-- `MISTAKES`: rodzaje pomyłek. Rodzaje z prawym Altem mają sens tylko dla układu, który pisze litery z prawym Altem,
-- `POLISH_ENDINGS` i `stems_en.txt`: tylko dla języka, który dodaje własne końcówki do angielskich słów,
-- `load_polish_speller()`: słownik ortograficzny używany dla `out/real_*_new.txt`.
+`gen.py` wylicza listę literówek dla każdego języka wymienionego w `gen.toml`. Język pasuje, jeśli każdą jego literę
+pisze się jednym z klawiszy `a`-`z`, samym albo z prawym Altem. Szwedzki z `å`, `ä`, `ö` pisanymi jako prawy
+Alt+`w`, `a`, `o` oraz angielski:
+
+```toml
+languages = ["sv", "en"]
+layout = "swedish.json"    # {"å": "w", "ä": "a", "ö": "o"}
+
+[alphabet]
+sv = "abcdefghijklmnopqrstuvwxyzåäö"
+en = "abcdefghijklmnopqrstuvwxyz"
+
+[speller]
+sv = "hunspell:sv_SE"
+en = "hunspell:en_US"
+```
+
+- `languages`: kody języków pakietu `wordfreq`. Dla języka, którego `wordfreq` nie ma, częstości trzeba zapisać
+  samemu w `dict/<lang>_wordfreq.txt`: linie `słowo liczba`.
+- `layout`: plik JSON z literami pisanymi z prawym Altem i ich klawiszami. Ten sam plik dostaje
+  `compile_dictionary.py` jako `--layout`. Gdy takich liter nie ma: `{}`.
+- `[alphabet]`: litery każdego języka. Język bez wpisu dostaje wszystkie litery klawiatury.
+- `[speller]`: słownik ortograficzny, który skraca `out/real_<lang>_new.txt`: `"morfeusz"` (polski) albo
+  `"hunspell:NAME"` (pliki `NAME.aff` i `NAME.dic`; `spylls` ma wbudowane `en_US`, `ru` i `sv_SE`). Bez wpisu
+  wypisywana jest tam każda wyliczona literówka używana co najmniej `review_min_frequency` razy na miliard słów.
+- `[word_count]`, `[typo_count]`: po jednym wpisie na język. Bez wpisu: 20000 słów i 8000 literówek.
+- `key_rows`: rzędy klawiszy z literami, gdy keymapa nie jest QWERTY.
+
+Każdy plik z `pl` albo `en` w nazwie ma odpowiednik: `words_sv.txt`, `real_sv.txt`, `seed_sv.tsv`,
+`out/typos_sv.tsv`. W `run.sh` trzeba zmienić nazwy w liniach `--seed` i `--ranked`. `stems_en.txt` działa tylko dla
+polskiego razem z angielskim. Wagi w `[weight]` są policzone z polskich i angielskich literówek: gdy w
+`seed_<lang>.tsv` będą literówki nowego języka, trzeba je policzyć od nowa (`calibrate.py`).
+
+Nie są obsługiwane:
+
+- litery na własnych klawiszach, jak `ä`, `ö`, `ü`, `ß` w układzie niemieckim i litery narodowe większości układów
+  ISO,
+- układ ustawiony w systemie operacyjnym, który przenosi litery `a`-`z` na inne klawisze (QWERTZ, AZERTY),
+- litery pisane martwymi klawiszami.
+
+Niemiecki pisany na układzie, który ma te litery pod prawym Altem (np. EurKey), pasuje.
+
+Firmware zna 52 symbole słownika: klawisze A-Z i te same klawisze z prawym Altem. Pozostałe układy nie są
+zaimplementowane ani sprawdzone: moduł powstał na klawiaturach z układem US. Przeróbka powinna być możliwa (symbol
+ma 6 bitów, 11 wartości jest wolnych): o przeróbkę kodu można poprosić swojego agenta AI. Do zmiany są: zamiana
+klawisza na symbol i z powrotem w `autocorrect.c`, klasa `Alphabet` w `compile_dictionary.py` i sekcja "Keyboard"
+w `gen.py`.

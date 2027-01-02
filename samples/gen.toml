@@ -4,6 +4,22 @@
 # "Frequency" always means: how many times a word occurs in a billion words of text (from the wordfreq package).
 # For scale: "jest" 11 000 000, "naprawdę" 520 000, "naprawę" 4 400. Below 100 a word is rare.
 
+# ---- Languages and keyboard ----
+
+# The languages, as the codes of the wordfreq package. One list of typos is made per language: out/typos_<lang>.tsv.
+# The tables at the end of this file ([word_count], [typo_count], [alphabet], [speller]) have one entry per language.
+languages = ["pl", "en"]
+
+# The letters typed with RightAlt and the keys that type them: the JSON file that compile_dictionary.py gets
+# as --layout. A file name is looked for in the working folder, then in the folder of gen.py.
+layout = "polish.json"
+
+# The rows of the letter keys, as the keymap of the keyboard places them. They tell which keys are neighbours: the
+# mistakes "insert" (a neighbouring key pressed together with the right one) and "subst" (a neighbouring key pressed
+# instead of the right one) are made from them. Each row is shifted half a key to the right of the row above.
+# Each of the keys a-z is here once.
+key_rows = ["qwertyuiop", "asdfghjkl", "zxcvbnm"]
+
 # ---- For which words typos are generated ----
 
 # Only words of this length.
@@ -32,12 +48,13 @@ real_word_ratio = 0.02
 # full of words typed without RightAlt. With 0.15 "moze" is still corrected: it is used 4% as often as "może".
 real_word_ratio_ralt = 0.15
 
-# The typo is a word of the other language, when that language uses it at least this often and more often than its
+# The typo is a word of another language, when that language uses it at least this often and more often than its
 # own language does. "jets" (from the Polish "jest") is not corrected: English 12 000, Polish 600.
 real_word_other_language = 300
 
-# A typo that got through the rules above, but a spelling dictionary knows it, is listed in out/real_pl_new.txt or
-# out/real_en_new.txt, to be decided by hand. Only when its frequency is at least this; rarer ones stay typos, unlisted.
+# A typo that got through the rules above, but a spelling dictionary knows it (see [speller]), is listed in
+# out/real_pl_new.txt or out/real_en_new.txt, to be decided by hand. Only when its frequency is at least this; rarer
+# ones stay typos, unlisted.
 review_min_frequency = 300
 
 # ---- Which typos are not corrected, because they can be made from two words ----
@@ -71,6 +88,23 @@ en = 20000
 [typo_count]
 pl = 32000
 en = 8000
+
+# ---- Letters and spelling dictionaries ----
+
+# The letters of each language. A word with another letter gets no typos, and a letter that is not listed is never
+# the wrong key of a typo. A language without an entry gets every letter of the keyboard.
+[alphabet]
+pl = "aąbcćdeęfghijklłmnńoóprsśtuwyzźż"
+en = "abcdefghijklmnopqrstuvwxyz"
+
+# The spelling dictionary of each language, used only to shorten out/real_<lang>_new.txt. A language without an
+# entry has none: every typo of the output with the frequency of review_min_frequency is listed there.
+#   "morfeusz"        Polish, the morfeusz2 package
+#   "hunspell:NAME"   the files NAME.aff and NAME.dic, read by the spylls package. NAME may be a path.
+#                     spylls has en_US, ru and sv_SE built in.
+[speller]
+pl = "morfeusz"
+en = "hunspell:en_US"
 
 # ---- Kinds of mistake ----
 
