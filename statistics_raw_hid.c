@@ -19,8 +19,25 @@
 #include "autocorrect.h"
 #include "correction_statistics.h"
 #include "counter_store.h"
+#include "quantum.h"
 #include "raw_hid.h"
 #include <string.h>
+
+#if defined(CONSOLE_ENABLE) && defined(AC_DEBUG)
+#    define debug_log(format, ...) dprintf("autocorrect: " format "\n", ##__VA_ARGS__)
+#else
+#    define debug_log(format, ...) \
+        do {                         \
+        } while (0)
+#endif
+
+#if defined(CONSOLE_ENABLE)
+#    define debug_warning(format, ...) dprintf("autocorrect: warning: " format "\n", ##__VA_ARGS__)
+#else
+#    define debug_warning(format, ...) \
+        do {                             \
+        } while (0)
+#endif
 
 enum {
     REPORT_SIZE = 32,
@@ -128,6 +145,7 @@ static status_t restore_commit(void) {
     restoring = false;
     const bool was_persistent = ac_statistics_are_persistent();
     ac_statistics_replace_all(restored_counters);
+    debug_log("statistics restored");
     return was_persistent && !ac_statistics_are_persistent() ? STATUS_WRITE_FAILED : STATUS_OK;
 }
 
@@ -159,6 +177,8 @@ bool ac_statistics_raw_hid_receive(uint8_t* data, uint8_t length) {
     report_t response = {.command = request.command};
     memcpy(response.protocol_id, PROTOCOL_ID, PROTOCOL_ID_SIZE);
     response.status = execute(&request, response.payload);
+    if (response.status != STATUS_OK)
+        debug_warning("statistics command %u failed, status %u", request.command, response.status);
     raw_hid_send((uint8_t*)&response, sizeof(response));
     return true;
 }

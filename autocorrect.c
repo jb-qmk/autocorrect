@@ -27,6 +27,22 @@ _Static_assert(AC_WORD_MAX_LENGTH > 0 && AC_WORD_MAX_LENGTH <= 63, "The dictiona
 
 _Static_assert(AC_STATISTICS_COUNTER_COUNT <= COUNTER_STORE_COUNTER_COUNT, "The dictionary uses more counters than there are");
 
+#if defined(CONSOLE_ENABLE) && defined(AC_DEBUG)
+#    define debug_log(format, ...) dprintf("autocorrect: " format "\n", ##__VA_ARGS__)
+#else
+#    define debug_log(format, ...) \
+        do {                         \
+        } while (0)
+#endif
+
+#if defined(CONSOLE_ENABLE)
+#    define debug_warning(format, ...) dprintf("autocorrect: warning: " format "\n", ##__VA_ARGS__)
+#else
+#    define debug_warning(format, ...) \
+        do {                             \
+        } while (0)
+#endif
+
 static const ac_dictionary_t dictionary = {
     .trie = ac_dictionary,
     .trie_size = sizeof(ac_dictionary),
@@ -237,6 +253,7 @@ static void word_insert(letter_t letter) {
     if (!tracking)
         return;
     if (word_is_full()) {
+        debug_log("word skipped: too long");
         stop_tracking();
         return;
     }
@@ -339,8 +356,10 @@ static bool find_correction(correction_t* correction) {
     if (!cursor_ends_word())
         return false;
     const word_case_t letter_case = word_case();
-    if (letter_case == CASE_MIXED)
+    if (letter_case == CASE_MIXED) {
+        debug_log("word skipped: mixed case");
         return false;
+    }
     uint8_t symbols[AC_WORD_MAX_LENGTH];
     for (uint8_t i = 0; i < word.length; ++i)
         symbols[i] = word.letters[i].symbol;
@@ -423,6 +442,7 @@ static void undo_correction(void) {
         tap_code16(keycode_of(undo.typed.letters[i]));
     tap_code16(has_shift(undo.separator) ? S(undo.separator.keycode) : undo.separator.keycode);
     restore_mods(held);
+    debug_log("correction undone, counter #%u", undo.counter);
     ac_statistics_count_undo(undo.counter);
     undo_disarm();
     start_new_word();
@@ -466,6 +486,7 @@ static bool autorepeat_suspected(void) {
 // Repeated separators leave the cursor at a word boundary, as the first one did. Any other repeated key
 // leaves unknown text around the cursor, so the next letter starts a new word.
 static void assume_autorepeat(void) {
+    debug_log("autorepeat suspected");
     undo_disarm();
     if (!last_press.separator)
         start_new_word();
@@ -506,6 +527,7 @@ static void correct_word(keystroke_t separator) {
         return;
     if (is_undoable_separator(separator))
         undo_arm(&correction, separator);
+    debug_log("corrected: %u backspaces, %u letters, counter #%u", correction.match.backspaces, correction.match.suffix_length, correction.match.counter);
     apply_correction(&correction);
     ac_statistics_count_correction(correction.match.counter);
 }
@@ -566,6 +588,7 @@ static void process_keyrelease(const keyrecord_t* record) {
 static bool enabled = true;
 
 static void save_enabled(void) {
+    debug_log("%s", enabled ? "enabled" : "disabled");
     const uint8_t stored = enabled;
     eeconfig_update_autocorrect_datablock(&stored, 0, sizeof(stored));
 }
@@ -669,7 +692,10 @@ bool process_record_autocorrect(uint16_t keycode, keyrecord_t* record) {
         case ACX_STATS_FLUSH:
             if (record->event.pressed) {
                 ac_statistics_flush();
-                dprintf("Autocorrect statistics: %s\n", ac_statistics_are_persistent() ? "written" : "not persistent");
+                if (ac_statistics_are_persistent())
+                    debug_log("statistics written");
+                else
+                    debug_warning("statistics are not persistent");
             }
             return false;
         default:

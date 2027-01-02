@@ -49,7 +49,6 @@
 #define ACX_OFF 0x7d01
 #define ACX_TOG 0x7d02
 #define ACX_STATS_FLUSH 0x7d03
-#define dprintf(...) ((void)0)
 #define CAPS_WORD_ENABLE
 
 typedef struct {
